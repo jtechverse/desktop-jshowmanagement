@@ -343,6 +343,7 @@ export function BillingPage() {
                   <span className="flex items-center gap-2"><Check className="h-3.5 w-3.5 text-success" /> {plan.maxRundowns === null ? 'Rundown tanpa batas' : `Maks ${plan.maxRundowns} rundown`}</span>
                   <span className="flex items-center gap-2"><Check className="h-3.5 w-3.5 text-success" /> {plan.maxCrewPerRundown === null ? 'Kru tanpa batas' : `Maks ${plan.maxCrewPerRundown} kru/rundown`}</span>
                   <span className="flex items-center gap-2"><Check className="h-3.5 w-3.5 text-success" /> {plan.maxOutputsPerRundown === null ? 'Monitor tanpa batas' : `Maks ${plan.maxOutputsPerRundown} layar monitor`}</span>
+                  <span className="flex items-center gap-2"><Check className="h-3.5 w-3.5 text-success" /> {plan.maxHoldMinutes === null ? 'HOLD tanpa batas waktu' : plan.maxHoldMinutes === 0 ? 'HOLD tidak tersedia' : `HOLD maks ${plan.maxHoldMinutes} menit`}</span>
                 </span>
               </button>
             );

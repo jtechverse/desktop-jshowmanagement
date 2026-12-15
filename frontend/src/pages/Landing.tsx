@@ -51,15 +51,15 @@ const FALLBACK_LANDING: LandingSettings = {
 const FALLBACK_PLANS: Plan[] = [
   {
     id: null, code: 'free', name: 'Free', description: 'Untuk mencoba alur show.', priceIdr: 0, periodDays: 0,
-    currency: 'IDR', isActive: true, maxRundowns: 3, maxCrewPerRundown: 3, maxOutputsPerRundown: 1, sortOrder: 0,
+    currency: 'IDR', isActive: true, maxRundowns: 3, maxCrewPerRundown: 3, maxOutputsPerRundown: 1, maxHoldMinutes: 5, sortOrder: 0,
   },
   {
     id: null, code: 'starter', name: 'Starter Bulanan', description: 'Untuk acara rutin.', priceIdr: 49000, periodDays: 30,
-    currency: 'IDR', isActive: true, maxRundowns: 10, maxCrewPerRundown: 10, maxOutputsPerRundown: 3, sortOrder: 1,
+    currency: 'IDR', isActive: true, maxRundowns: 10, maxCrewPerRundown: 10, maxOutputsPerRundown: 3, maxHoldMinutes: 30, sortOrder: 1,
   },
   {
     id: null, code: 'pro', name: 'Pro Monthly', description: 'Untuk tim produksi.', priceIdr: 99000, periodDays: 30,
-    currency: 'IDR', isActive: true, maxRundowns: null, maxCrewPerRundown: 25, maxOutputsPerRundown: 5, sortOrder: 2,
+    currency: 'IDR', isActive: true, maxRundowns: null, maxCrewPerRundown: 25, maxOutputsPerRundown: 5, maxHoldMinutes: 120, sortOrder: 2,
   },
 ];
 
@@ -214,7 +214,7 @@ export function LandingPage() {
                   </CardHeader>
                   <CardContent>
                     <ul className="space-y-2.5 text-sm text-muted-foreground">
-                      {[limitText(plan.maxRundowns, 'rundown'), limitText(plan.maxCrewPerRundown, 'kru per rundown'), limitText(plan.maxOutputsPerRundown, 'layar monitor')].map((line) => (
+                      {[limitText(plan.maxRundowns, 'rundown'), limitText(plan.maxCrewPerRundown, 'kru per rundown'), limitText(plan.maxOutputsPerRundown, 'layar monitor'), plan.maxHoldMinutes === null ? 'HOLD tanpa batas' : plan.maxHoldMinutes === 0 ? 'HOLD tidak tersedia' : `HOLD maks ${plan.maxHoldMinutes} menit`].map((line) => (
                         <li key={line} className="flex items-center gap-2">
                           <Check className="h-4 w-4 shrink-0 text-success" /> {line}
                         </li>

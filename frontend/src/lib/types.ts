@@ -93,6 +93,8 @@ export interface SessionSnapshot {
   cancelledAt: string | null;
   isPaused: boolean;
   pausedAt: string | null;
+  holdLimitMinutes: number | null;
+  holdDeadlineAt: string | null;
   accumulatedPauseSec: number;
   totalPauseSec: number;
   warningThresholdSec: number;
@@ -203,6 +205,7 @@ export interface Plan {
   maxRundowns: number | null;
   maxCrewPerRundown: number | null;
   maxOutputsPerRundown: number | null;
+  maxHoldMinutes: number | null;
   sortOrder: number;
 }
 

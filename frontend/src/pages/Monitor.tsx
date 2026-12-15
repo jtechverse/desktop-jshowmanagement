@@ -1,4 +1,4 @@
-import { AlertTriangle, MonitorSmartphone, MousePointerClick } from 'lucide-react';
+import { AlertTriangle, MonitorSmartphone, MousePointerClick, Timer } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { BrandMark } from '@/components/Brand';
@@ -337,6 +337,17 @@ export function MonitorPage() {
   const phase = state?.phase ?? 'idle';
   const seg = state?.segment ?? null;
   const next = state?.next ?? null;
+  // Plan HOLD limit countdown (owner's plan): deadline stamped by server.
+  const holdDeadlineMs = session?.holdDeadlineAt ? new Date(session.holdDeadlineAt).getTime() : null;
+  const holdRemainingSec =
+    holdDeadlineMs !== null && session
+      ? Math.max(0, Math.floor((holdDeadlineMs - serverNowMs(session, receivedAt, nowClient)) / 1000))
+      : null;
+  const holdLimitSec = session?.holdLimitMinutes ? session.holdLimitMinutes * 60 : null;
+  const holdUrgent =
+    holdRemainingSec !== null &&
+    holdLimitSec !== null &&
+    (holdRemainingSec <= 60 || holdRemainingSec <= holdLimitSec * 0.25);
   const showFullscreenPresentation = presMode === 'presentation' && Boolean(frameUrl);
   // Slide-only stage view: no logo, no clock, no rundown/next strip — the
   // browser is asked to go fullscreen so the TV shows nothing but the slide.
@@ -633,15 +644,34 @@ export function MonitorPage() {
           screen edge while the show is held — visible in every display
           mode (including pure presentation), gone the moment it resumes. */}
       {gate === 'ok' && phase === 'hold' && (
-        <div
-          className="hold-edge-indicator pointer-events-none fixed inset-0 z-50 border-[6px] border-red-500"
-          style={{
-            boxShadow:
-              'inset 0 0 36px rgba(249, 115, 22, 0.55), inset 0 0 10px rgba(239, 68, 68, 0.85)',
-          }}
-          role="status"
-          aria-label="Show sedang ditahan"
-        />
+        <>
+          <div
+            className={cn(
+              'hold-edge-indicator pointer-events-none fixed inset-0 z-50 border-[6px] border-red-500',
+              holdUrgent && 'hold-edge-urgent',
+            )}
+            style={{
+              boxShadow:
+                'inset 0 0 36px rgba(249, 115, 22, 0.55), inset 0 0 10px rgba(239, 68, 68, 0.85)',
+            }}
+            role="status"
+            aria-label="Show sedang ditahan"
+          />
+          {holdRemainingSec !== null && (
+            <div
+              className={cn(
+                'pointer-events-none fixed left-1/2 top-5 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border px-4 py-2 font-mono text-sm font-bold tabular-nums shadow-2xl backdrop-blur',
+                holdUrgent
+                  ? 'animate-pulse border-red-400 bg-red-950/90 text-red-200'
+                  : 'border-warning/70 bg-black/75 text-warning',
+              )}
+              role="alert"
+            >
+              <Timer className="h-4 w-4" aria-hidden />
+              Ditahan · berakhir otomatis dalam {formatDuration(holdRemainingSec)}
+            </div>
+          )}
+        </>
       )}
     </div>
   );

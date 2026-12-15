@@ -154,6 +154,10 @@
   animation: hold-edge-pulse 1.6s ease-in-out infinite alternate;
 }
 
+.hold-edge-indicator.hold-edge-urgent {
+  animation-duration: 0.7s;
+}
+
 @utility bg-brand-gradient {
   background-image: var(--js-gradient-primary);
 }

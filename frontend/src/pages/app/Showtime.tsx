@@ -11,6 +11,7 @@ import {
   ScrollText,
   SkipForward,
   Square,
+  Timer,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -143,11 +144,20 @@ export function ShowtimePage() {
       applySnapshot(s);
       toast.success('Show selesai');
     };
+    const onHoldLimit = (p: { limitMinutes?: number; snapshot?: SessionSnapshot }) => {
+      if (p?.snapshot) applySnapshot(p.snapshot);
+      toast.warning(
+        `Batas HOLD ${p?.limitMinutes ?? '?'} menit tercapai — show diakhiri otomatis beserta presentasi.`,
+        { duration: 8000 },
+      );
+      navigate(`/app/rundowns/${rundownId}/report`);
+    };
     socket.on('connect', join);
     socket.on('session:update', onSnapshot);
     socket.on('segment:start', onSnapshot);
     socket.on('session:finished', onFinished);
     socket.on('session:cancelled', onFinished);
+    socket.on('session:hold-limit', onHoldLimit);
     if (socket.connected) join();
     return () => {
       socket.off('connect', join);
@@ -155,6 +165,7 @@ export function ShowtimePage() {
       socket.off('segment:start', onSnapshot);
       socket.off('session:finished', onFinished);
       socket.off('session:cancelled', onFinished);
+      socket.off('session:hold-limit', onHoldLimit);
     };
     // Re-join only when the target session changes, not on every snapshot.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -272,6 +283,20 @@ export function ShowtimePage() {
   const canControl = role === 'owner' || role === 'manager';
   const isCrew = role === 'crew';
   const isPlatformAdmin = Boolean(authIsAdmin);
+
+  // Plan HOLD-limit countdown (owner's plan, stamped by the server): the
+  // show auto-ends when the deadline passes, presentation included.
+  const holdDeadlineMs =
+    snapshot?.isPaused && snapshot.holdDeadlineAt ? new Date(snapshot.holdDeadlineAt).getTime() : null;
+  const holdRemainingSec =
+    holdDeadlineMs !== null && snapshot
+      ? Math.max(0, Math.floor((holdDeadlineMs - serverNowMs(snapshot, receivedAt, nowClient)) / 1000))
+      : null;
+  const holdLimitSec = snapshot?.holdLimitMinutes ? snapshot.holdLimitMinutes * 60 : null;
+  const holdUrgent =
+    holdRemainingSec !== null &&
+    holdLimitSec !== null &&
+    (holdRemainingSec <= 60 || holdRemainingSec <= holdLimitSec * 0.25);
 
   const startShow = async () => {
     setBusy('start');
@@ -598,6 +623,41 @@ export function ShowtimePage() {
                     </Button>
                   </div>
                 )}
+              </CardContent>
+            </Card>
+          )}
+
+          {snapshot.isPaused && holdLimitSec !== null && holdRemainingSec !== null && (
+            <Card
+              className={cn('border-2', holdUrgent ? 'animate-pulse border-red-500 bg-red-500/10' : 'border-warning/60 bg-warning/10')}
+              role="alert"
+            >
+              <CardContent className="pt-5">
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                  <span className={cn('flex items-center gap-2 font-display text-lg font-bold', holdUrgent ? 'text-red-400' : 'text-warning')}>
+                    <Timer className="h-5 w-5" /> SHOW DITAHAN
+                  </span>
+                  <span className={cn('font-mono text-3xl font-bold tabular-nums', holdUrgent ? 'text-red-400' : 'text-foreground')}>
+                    {formatDuration(holdRemainingSec)}
+                  </span>
+                  <span className="text-sm text-muted-foreground">
+                    tersisa sebelum batas HOLD {snapshot.holdLimitMinutes} menit tercapai — show dan presentasi
+                    akan diakhiri otomatis tanpa konfirmasi.
+                  </span>
+                </div>
+                <div
+                  className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-muted"
+                  role="progressbar"
+                  aria-valuenow={Math.min(100, Math.round(((holdLimitSec - holdRemainingSec) / holdLimitSec) * 100))}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label="Sisa waktu HOLD"
+                >
+                  <div
+                    className={cn('h-full transition-[width] duration-300', holdUrgent ? 'bg-red-500' : 'bg-warning')}
+                    style={{ width: `${Math.min(100, Math.max(0, ((holdLimitSec - holdRemainingSec) / holdLimitSec) * 100))}%` }}
+                  />
+                </div>
               </CardContent>
             </Card>
           )}
