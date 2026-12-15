@@ -3,7 +3,11 @@ import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { AppLayout } from '@/components/AppLayout';
 import { RequireAuth } from '@/components/RequireAuth';
 import { Toaster } from '@/components/ui/feedback';
+import { PublicLayout } from '@/components/PublicLayout';
 import { LandingPage } from '@/pages/Landing';
+import { AboutPage } from '@/pages/public/AboutPage';
+import { ContactPage } from '@/pages/public/ContactPage';
+import { PrivacyPolicyPage, TermsOfServicePage } from '@/pages/public/LegalPages';
 import { MonitorPage } from '@/pages/Monitor';
 import { AccountPage } from '@/pages/app/Account';
 import { BillingPage } from '@/pages/app/Billing';
@@ -33,6 +37,12 @@ function LandingRoute() {
   const navigate = useNavigate();
 
   useEffect(() => {
+    // The marketing site lives on the apex domain; the app subdomain goes
+    // straight to login (LoginPage forwards signed-in users to /app).
+    if (window.location.hostname.startsWith('app.')) {
+      navigate('/login', { replace: true });
+      return;
+    }
     if (booted && user) navigate('/app', { replace: true });
   }, [booted, user, navigate]);
 
@@ -49,7 +59,13 @@ export default function App() {
   return (
     <>
       <Routes>
-        <Route path="/" element={<LandingRoute />} />
+        <Route element={<PublicLayout />}>
+          <Route index element={<LandingRoute />} />
+          <Route path="tentang" element={<AboutPage />} />
+          <Route path="kontak" element={<ContactPage />} />
+          <Route path="privacy-policy" element={<PrivacyPolicyPage />} />
+          <Route path="terms-of-service" element={<TermsOfServicePage />} />
+        </Route>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />

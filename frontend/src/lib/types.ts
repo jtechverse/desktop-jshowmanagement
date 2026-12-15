@@ -256,6 +256,22 @@ export interface BroadcastInfo {
   isActive: boolean;
 }
 
+export interface LandingSettings {
+  id: string | null;
+  heroTitle: string;
+  heroSubtitle: string;
+  ctaPrimaryText: string;
+  ctaPrimaryUrl: string;
+  ctaSecondaryText: string;
+  ctaSecondaryUrl: string;
+  features: Array<{ title: string; text: string }>;
+  pricingHeading: string;
+  pricingSubtext: string;
+  footerText: string;
+  themeAccent: string;
+  updatedAt: string | null;
+}
+
 export interface SubscriptionMe {
   plan: Plan;
   isPaidActive: boolean;
