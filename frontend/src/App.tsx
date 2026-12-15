@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
-import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { AppLayout } from '@/components/AppLayout';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { RequireAuth } from '@/components/RequireAuth';
 import { Toaster } from '@/components/ui/feedback';
 import { PublicLayout } from '@/components/PublicLayout';
@@ -58,13 +59,16 @@ function LandingRoute() {
 
 export default function App() {
   const boot = useAuthStore((s) => s.boot);
+  const location = useLocation();
 
   useEffect(() => {
     void boot();
   }, [boot]);
 
   return (
-    <>
+    // Keyed by pathname: navigating away resets a tripped boundary instead
+    // of leaving the recovery screen stuck over a healthy route.
+    <ErrorBoundary key={location.pathname}>
       <Routes>
         <Route element={<PublicLayout />}>
           <Route index element={<LandingRoute />} />
@@ -101,6 +105,6 @@ export default function App() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
       <Toaster />
-    </>
+    </ErrorBoundary>
   );
 }

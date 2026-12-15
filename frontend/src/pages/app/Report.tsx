@@ -6,7 +6,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/feedback';
-import { api, apiErrorMessage } from '@/lib/api';
+import { RundownGoneState } from '@/components/RundownGoneState';
+import { api, apiErrorCode, apiErrorMessage } from '@/lib/api';
 import type { Report } from '@/lib/types';
 import { cn, formatDateTime, formatDuration } from '@/lib/utils';
 
@@ -23,13 +24,18 @@ export function ReportPage() {
   const [report, setReport] = useState<Report | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     let alive = true;
     api
       .get<Report>(`/rundowns/${rundownId}/report`)
       .then((r) => alive && setReport(r.data))
-      .catch((err) => alive && setError(apiErrorMessage(err, 'Gagal memuat laporan.')))
+      .catch((err) => {
+        if (!alive) return;
+        setError(apiErrorMessage(err, 'Gagal memuat laporan.'));
+        setErrorCode(apiErrorCode(err));
+      })
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
@@ -70,6 +76,8 @@ export function ReportPage() {
       </div>
     );
   }
+
+  if (errorCode === 'RUNDOWN_NOT_FOUND') return <RundownGoneState />;
 
   if (error || !report) {
     return (

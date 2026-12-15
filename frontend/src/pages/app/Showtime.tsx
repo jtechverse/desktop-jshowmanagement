@@ -16,6 +16,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { RundownGoneState } from '@/components/RundownGoneState';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -48,6 +49,7 @@ export function ShowtimePage() {
   const [snapshot, setSnapshot] = useState<SessionSnapshot | null>(null);
   const [receivedAt, setReceivedAt] = useState(() => Date.now());
   const [noSession, setNoSession] = useState(false);
+  const [rundownGone, setRundownGone] = useState(false);
   const [loading, setLoading] = useState(true);
   const [nowClient, setNowClient] = useState(() => Date.now());
   const [busy, setBusy] = useState<string | null>(null);
@@ -79,7 +81,10 @@ export function ShowtimePage() {
       applySnapshot(res.data);
       return res.data;
     } catch (err) {
-      if (apiErrorCode(err) === 'NO_SESSION') {
+      if (apiErrorCode(err) === 'RUNDOWN_NOT_FOUND') {
+        setRundownGone(true);
+        setSnapshot(null);
+      } else if (apiErrorCode(err) === 'NO_SESSION') {
         setNoSession(true);
         setSnapshot(null);
       }
@@ -94,7 +99,8 @@ export function ShowtimePage() {
         const d = await api.get<RundownDetail>(`/rundowns/${rundownId}`);
         if (alive) setDetail(d.data);
       } catch (err) {
-        if (alive) toast.error(apiErrorMessage(err, 'Gagal memuat rundown.'));
+        if (alive && apiErrorCode(err) === 'RUNDOWN_NOT_FOUND') setRundownGone(true);
+        else if (alive) toast.error(apiErrorMessage(err, 'Gagal memuat rundown.'));
       }
       await loadSession();
       if (alive) setLoading(false);
@@ -374,6 +380,15 @@ export function ShowtimePage() {
       setBusy(null);
     }
   };
+
+  if (rundownGone) {
+    return (
+      <div className="space-y-5">
+        <BackLink id={rundownId} />
+        <RundownGoneState />
+      </div>
+    );
+  }
 
   if (noSession || !snapshot) {
     return (

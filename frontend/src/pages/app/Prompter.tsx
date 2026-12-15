@@ -2,6 +2,7 @@ import { ArrowDownWideNarrow, ArrowLeft, Minus, Plus } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
+import { RundownGoneState } from '@/components/RundownGoneState';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/feedback';
 import { api, apiErrorCode, apiErrorMessage } from '@/lib/api';
@@ -16,6 +17,7 @@ export function PrompterPage() {
   const rundownId = Number(id);
   const [snapshot, setSnapshot] = useState<SessionSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
+  const [rundownGone, setRundownGone] = useState(false);
   const [sizeIdx, setSizeIdx] = useState(2);
   const [autoScroll, setAutoScroll] = useState(true);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -30,7 +32,8 @@ export function PrompterPage() {
         const res = await api.get<SessionSnapshot>(`/rundowns/${rundownId}/session`);
         if (alive) apply(res.data);
       } catch (err) {
-        if (alive && apiErrorCode(err) !== 'NO_SESSION') toast.error(apiErrorMessage(err, 'Gagal memuat sesi.'));
+        if (alive && apiErrorCode(err) === 'RUNDOWN_NOT_FOUND') setRundownGone(true);
+        else if (alive && apiErrorCode(err) !== 'NO_SESSION') toast.error(apiErrorMessage(err, 'Gagal memuat sesi.'));
       } finally {
         if (alive) setLoading(false);
       }
@@ -86,6 +89,8 @@ export function PrompterPage() {
       </div>
     );
   }
+
+  if (rundownGone) return <RundownGoneState />;
 
   const fontSize = SIZES[Math.min(sizeIdx, SIZES.length - 1)]!;
 

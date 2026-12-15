@@ -21,6 +21,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { RundownGoneState } from '@/components/RundownGoneState';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -35,7 +36,7 @@ import {
 import { FieldError, Skeleton, Spinner } from '@/components/ui/feedback';
 import { Input, Label, Textarea } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { api, API_BASE_URL, apiErrorMessage } from '@/lib/api';
+import { api, API_BASE_URL, apiErrorCode, apiErrorMessage } from '@/lib/api';
 import { stageMonitorUrl } from '@/lib/monitor';
 import { useAuthStore } from '@/stores/auth';
 import type {
@@ -92,6 +93,7 @@ export function EditorPage() {
   const [detail, setDetail] = useState<RundownDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadErrorCode, setLoadErrorCode] = useState<string | undefined>(undefined);
   const [titleDraft, setTitleDraft] = useState('');
   const [savingTitle, setSavingTitle] = useState(false);
 
@@ -160,9 +162,14 @@ export function EditorPage() {
       setDetail(res.data);
       setTitleDraft(res.data.title);
       setLoadError(null);
+      setLoadErrorCode(undefined);
       return res.data;
     } catch (err) {
       setLoadError(apiErrorMessage(err, 'Gagal memuat rundown.'));
+      setLoadErrorCode(apiErrorCode(err));
+      // Deleted (possibly while this screen was open): drop stale detail so
+      // the dedicated "sudah dihapus" state replaces the editor entirely.
+      if (apiErrorCode(err) === 'RUNDOWN_NOT_FOUND') setDetail(null);
       return null;
     } finally {
       setLoading(false);
@@ -243,6 +250,7 @@ export function EditorPage() {
     );
   }
   if (!detail) {
+    if (loadErrorCode === 'RUNDOWN_NOT_FOUND') return <RundownGoneState />;
     return (
       <div className="rounded-2xl border border-destructive/40 bg-destructive/10 p-5 text-sm" role="alert">
         {loadError ?? 'Rundown tidak ditemukan.'}{' '}
