@@ -244,10 +244,12 @@ export interface BannerInfo {
   message: string;
   url: string | null;
   severity: string;
+  position?: string | null;
   startsAt: string | null;
   endsAt: string | null;
   isActive: boolean;
   sortOrder: number;
+  updatedAt?: string | null;
 }
 
 export interface BroadcastInfo {

@@ -7,7 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestDesktopCallbackExchangesCodeAndPersistsSession(t *testing.T) {
@@ -126,6 +129,100 @@ func TestDesktopEmailLoginPersistsSessionAndLogoutClears(t *testing.T) {
 	}
 	if _, err := os.Stat(m.sessionPath); !os.IsNotExist(err) {
 		t.Fatalf("session file should be removed after logout, stat err=%v", err)
+	}
+}
+
+func TestRestoreDesktopSessionSingleFlight(t *testing.T) {
+	var refreshHits atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/auth/refresh" {
+			http.NotFound(w, r)
+			return
+		}
+		refreshHits.Add(1)
+		time.Sleep(120 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Set-Cookie", "jsm_refresh=cookie-two; HttpOnly; Path=/api/auth")
+		fmt.Fprint(w, `{"user":{"id":9,"email":"google.user@test.dev"},"accessToken":"acc-2"}`)
+	}))
+	defer backend.Close()
+
+	m := newDesktopAuthManager()
+	m.sessionPath = filepath.Join(t.TempDir(), "desktop-session.json")
+	m.persistSessionLocked("jsm_refresh=cookie-one", backend.URL+"/api")
+	app := &App{desktopAuth: m}
+
+	// Boot restore racing interceptor refreshes: one backend call total.
+	const callers = 5
+	start := make(chan struct{})
+	results := make([]map[string]any, callers)
+	errs := make([]error, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			results[i], errs[i] = app.RestoreDesktopSession()
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	if got := refreshHits.Load(); got != 1 {
+		t.Fatalf("concurrent restores must single-flight to 1 backend refresh, got %d", got)
+	}
+	for i := 0; i < callers; i++ {
+		if errs[i] != nil || results[i] == nil || results[i]["accessToken"] != "acc-2" {
+			t.Fatalf("caller %d result=%v err=%v", i, results[i], errs[i])
+		}
+	}
+}
+
+func TestRestoreDesktopSessionRetriesWhenFileCookieRotated(t *testing.T) {
+	var srvURL string
+	var m *desktopAuthManager
+	var first atomic.Bool
+	first.Store(true)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/auth/refresh" {
+			http.NotFound(w, r)
+			return
+		}
+		cookie := r.Header.Get("Cookie")
+		if first.CompareAndSwap(true, false) {
+			// Simulate another instance rotating the shared session file
+			// while our refresh was in flight, then reject the stale cookie.
+			m.persistSessionLocked("jsm_refresh=cookie-two", srvURL+"/api")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if !strings.Contains(cookie, "jsm_refresh=cookie-two") {
+			t.Errorf("retry must present the rotated file cookie, got %q", cookie)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Set-Cookie", "jsm_refresh=cookie-three; HttpOnly; Path=/api/auth")
+		fmt.Fprint(w, `{"user":{"id":9,"email":"google.user@test.dev"},"accessToken":"acc-3"}`)
+	}))
+	defer backend.Close()
+	srvURL = backend.URL
+
+	m = newDesktopAuthManager()
+	m.sessionPath = filepath.Join(t.TempDir(), "desktop-session.json")
+	m.persistSessionLocked("jsm_refresh=cookie-one", srvURL+"/api")
+	app := &App{desktopAuth: m}
+
+	restored, err := app.RestoreDesktopSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored == nil || restored["accessToken"] != "acc-3" {
+		t.Fatalf("retry with rotated cookie must succeed, got %v", restored)
+	}
+	if _, err := os.Stat(m.sessionPath); err != nil {
+		t.Fatalf("session file must survive a rotated-cookie retry: %v", err)
 	}
 }
 

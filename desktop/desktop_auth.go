@@ -101,6 +101,17 @@ type desktopAuthManager struct {
 	apiBase     string
 	sessionPath string
 	client      *http.Client
+	// Single-flight restore: concurrent RestoreDesktopSession callers
+	// (boot restore racing an HTTP-401 interceptor refresh) share ONE
+	// backend refresh instead of presenting the same cookie twice — the
+	// backend treats the duplicate as token reuse and revokes everything.
+	restoreInFlight *restoreCall
+}
+
+type restoreCall struct {
+	done    chan struct{}
+	payload map[string]any
+	err     error
 }
 
 func newDesktopAuthManager() *desktopAuthManager {
@@ -259,7 +270,9 @@ func (m *desktopAuthManager) persistSession(cookie, apiBase string) {
 	if err != nil {
 		return
 	}
-	tmp := m.sessionPath + ".tmp"
+	// Unique temp name: concurrent persists must never share (and corrupt)
+	// one staging file.
+	tmp := fmt.Sprintf("%s.%d.tmp", m.sessionPath, time.Now().UnixNano())
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return
 	}
@@ -361,35 +374,70 @@ func (a *App) ClearDesktopSession() {
 
 func (a *App) RestoreDesktopSession() (map[string]any, error) {
 	m := a.desktopAuth
-	saved, ok := m.loadSession()
-	if !ok {
-		return nil, nil
+	m.mu.Lock()
+	if m.restoreInFlight != nil {
+		call := m.restoreInFlight
+		m.mu.Unlock()
+		<-call.done
+		return call.payload, call.err
 	}
-	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(saved.APIBase, "/")+"/auth/refresh", bytes.NewReader([]byte("{}")))
-	if err != nil {
-		return nil, err
+	call := &restoreCall{done: make(chan struct{})}
+	m.restoreInFlight = call
+	m.mu.Unlock()
+
+	payload, err := m.restoreSessionOnce()
+
+	m.mu.Lock()
+	call.payload, call.err = payload, err
+	m.restoreInFlight = nil
+	close(call.done)
+	m.mu.Unlock()
+	return payload, err
+}
+
+func (m *desktopAuthManager) restoreSessionOnce() (map[string]any, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		saved, ok := m.loadSession()
+		if !ok {
+			return nil, nil
+		}
+		req, err := http.NewRequest(http.MethodPost, strings.TrimRight(saved.APIBase, "/")+"/auth/refresh", bytes.NewReader([]byte("{}")))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Cookie", saved.Cookie)
+		resp, err := m.client.Do(req)
+		if err != nil {
+			return nil, nil // Offline at boot: stay logged out, don't block the UI.
+		}
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		status := resp.StatusCode
+		pair := cookiePair(resp)
+		resp.Body.Close()
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			// If the file's cookie CHANGED since we loaded it, another
+			// instance/call already rotated it successfully — retry once
+			// with the fresh cookie instead of deleting the good session.
+			if current, ok2 := m.loadSession(); ok2 && current.Cookie != saved.Cookie {
+				continue
+			}
+			// The presented cookie is definitively dead (and still the one
+			// on disk): clear it so the next launch doesn't loop on it.
+			_ = os.Remove(m.sessionPath)
+			return nil, nil
+		}
+		if status < 200 || status >= 300 {
+			return nil, nil
+		}
+		if pair != "" {
+			m.persistSessionLocked(pair, saved.APIBase)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(respBody, &payload); err != nil {
+			return nil, nil
+		}
+		return payload, nil
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Cookie", saved.Cookie)
-	resp, err := m.client.Do(req)
-	if err != nil {
-		return nil, nil // Offline at boot: stay logged out, don't block the UI.
-	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		_ = os.Remove(m.sessionPath)
-		return nil, nil
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, nil
-	}
-	if pair := cookiePair(resp); pair != "" {
-		m.persistSession(pair, saved.APIBase)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(respBody, &payload); err != nil {
-		return nil, nil
-	}
-	return payload, nil
+	return nil, nil
 }
