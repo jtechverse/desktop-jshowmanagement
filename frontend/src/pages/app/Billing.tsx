@@ -13,6 +13,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { toast } from 'sonner';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -46,6 +47,8 @@ export function BillingPage() {
   const [discountQuote, setDiscountQuote] = useState<DiscountQuote | null>(null);
   const [applyingDiscount, setApplyingDiscount] = useState(false);
   const [checkingOut, setCheckingOut] = useState(false);
+  const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [transaction, setTransaction] = useState<PaymentTransaction | null>(null);
   const [history, setHistory] = useState<PaymentTransaction[]>([]);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -98,6 +101,10 @@ export function BillingPage() {
             stopPolling();
             toast.error('Pembayaran gagal atau kedaluwarsa. Buat transaksi baru.');
             void loadAll();
+          } else if (res.data.status === 'cancelled') {
+            stopPolling();
+            toast.info('Transaksi dibatalkan');
+            void loadAll();
           }
         } catch {
           // Keep polling; transient network errors are expected on flaky links.
@@ -124,6 +131,23 @@ export function BillingPage() {
       toast.error(apiErrorMessage(err, 'Kode diskon tidak valid.'));
     } finally {
       setApplyingDiscount(false);
+    }
+  };
+
+  const cancelTransaction = async () => {
+    if (!transaction) return;
+    setCancelling(true);
+    try {
+      const res = await api.post<PaymentTransaction>(`/billing/transactions/${transaction.transactionId}/cancel`);
+      stopPolling();
+      setTransaction(res.data);
+      setCancelConfirmOpen(false);
+      toast.info('Transaksi dibatalkan');
+      void loadAll();
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Gagal membatalkan transaksi.'));
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -369,7 +393,7 @@ export function BillingPage() {
               <div className="flex flex-wrap items-center gap-2">
                 {isPaidNow ? <BadgeCheck className="h-5 w-5 text-success" /> : transaction.status === 'failed' ? <XCircle className="h-5 w-5 text-destructive" /> : <CreditCard className="h-5 w-5 text-primary animate-pulse" />}
                 <h3 className="font-display font-bold">
-                  {isPaidNow ? 'Pembayaran diterima — langganan aktif' : transaction.status === 'failed' ? 'Pembayaran gagal / kedaluwarsa' : 'Selesaikan pembayaran'}
+                  {isPaidNow ? 'Pembayaran diterima — langganan aktif' : transaction.status === 'failed' ? 'Pembayaran gagal / kedaluwarsa' : transaction.status === 'cancelled' ? 'Transaksi dibatalkan' : transaction.status === 'refunded' ? 'Pembayaran direfund' : 'Selesaikan pembayaran'}
                 </h3>
                 <Badge variant={isPaidNow ? 'success' : transaction.status === 'failed' ? 'destructive' : 'secondary'}>{transaction.status}</Badge>
               </div>
@@ -402,12 +426,29 @@ export function BillingPage() {
                 </Button>
               )}
               {!isPaidNow && transaction.status === 'pending' && (
-                <p className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
-                  <Spinner className="text-primary" /> Menunggu pembayaran… halaman ini memeriksa status tiap 5 detik.
-                </p>
+                <>
+                  <p className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
+                    <Spinner className="text-primary" /> Menunggu pembayaran… halaman ini memeriksa status tiap 5 detik.
+                  </p>
+                  <div className="mt-4">
+                    <Button variant="outline" size="sm" disabled={cancelling} onClick={() => setCancelConfirmOpen(true)}>
+                      Batalkan transaksi
+                    </Button>
+                  </div>
+                </>
               )}
             </div>
           )}
+
+      <ConfirmDialog
+        open={cancelConfirmOpen}
+        onOpenChange={(o) => !o && setCancelConfirmOpen(false)}
+        title="Batalkan transaksi ini?"
+        description="Transaksi pending ini akan dibatalkan dan nomor VA/QRIS tidak dapat dipakai lagi. Langganan tidak berubah."
+        confirmLabel="Ya, batalkan"
+        destructive
+        onConfirm={() => void cancelTransaction()}
+      />
         </CardContent>
       </Card>
 
