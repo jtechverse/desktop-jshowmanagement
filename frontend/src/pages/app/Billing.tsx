@@ -1,5 +1,6 @@
 import {
   BadgeCheck,
+  Ban,
   Check,
   Copy,
   CreditCard,
@@ -50,6 +51,9 @@ export function BillingPage() {
   const [checkingOut, setCheckingOut] = useState(false);
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [subStopOpen, setSubStopOpen] = useState(false);
+  const [subStopNowOpen, setSubStopNowOpen] = useState(false);
+  const [subBusy, setSubBusy] = useState(false);
   const [transaction, setTransaction] = useState<PaymentTransaction | null>(null);
   const [history, setHistory] = useState<PaymentTransaction[]>([]);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -78,6 +82,40 @@ export function BillingPage() {
       if (pollRef.current) clearInterval(pollRef.current);
     };
   }, [loadAll]);
+
+  const stopSubscription = async (immediate: boolean) => {
+    setSubBusy(true);
+    try {
+      const res = await api.post<SubscriptionMe>('/billing/subscription/cancel', { immediate });
+      setMe(res.data);
+      await outlet.refreshSubscription?.().catch(() => null);
+      toast.success(
+        immediate
+          ? 'Langganan dihentikan sekarang — kamu kembali ke plan Free.'
+          : 'Langganan akan berhenti otomatis di akhir masa aktif.',
+      );
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Gagal menghentikan langganan.'));
+    } finally {
+      setSubBusy(false);
+      setSubStopOpen(false);
+      setSubStopNowOpen(false);
+    }
+  };
+
+  const undoStopSubscription = async () => {
+    setSubBusy(true);
+    try {
+      const res = await api.post<SubscriptionMe>('/billing/subscription/uncancel');
+      setMe(res.data);
+      await outlet.refreshSubscription?.().catch(() => null);
+      toast.success('Berhenti langganan dibatalkan — langganan tetap aktif.');
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Gagal membatalkan berhenti langganan.'));
+    } finally {
+      setSubBusy(false);
+    }
+  };
 
   const stopPolling = () => {
     if (pollRef.current) {
@@ -207,7 +245,7 @@ export function BillingPage() {
         <h1 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">Langganan</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           {me?.isPaidActive
-            ? `Plan ${me.plan.name} aktif sampai ${formatDateTime(me.subscription?.currentPeriodEnd)}`
+            ? `Plan ${me.plan.name} aktif sampai ${formatDateTime(me.subscription?.currentPeriodEnd)}${me.subscription?.cancelAtPeriodEnd ? ' — lalu berhenti otomatis (langganan sudah dijadwalkan berhenti)' : ''}`
             : `Plan saat ini: ${me?.plan.name ?? 'Free'} — upgrade untuk batas yang lebih besar.`}
         </p>
       </div>
@@ -241,6 +279,34 @@ export function BillingPage() {
                 {me.limits.maxCrewPerRundown ?? '∞'} kru · {me.limits.maxOutputsPerRundown ?? '∞'} monitor
               </p>
             </div>
+            {me.isPaidActive && (
+              <div className="ml-auto">
+                {me.subscription?.cancelAtPeriodEnd ? (
+                  <div className="text-right">
+                    <Badge variant="warning">Berhenti {formatDateTime(me.subscription.currentPeriodEnd)}</Badge>
+                    <div className="mt-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={subBusy}
+                        onClick={() => void undoStopSubscription()}
+                      >
+                        Batalkan berhenti langganan
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="outline" size="sm" disabled={subBusy} onClick={() => setSubStopNowOpen(true)}>
+                      <Ban /> Berhenti sekarang
+                    </Button>
+                    <Button variant="destructive" size="sm" disabled={subBusy} onClick={() => setSubStopOpen(true)}>
+                      <Ban /> Stop langganan
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
           </CardContent>
         </Card>
       )}
@@ -473,6 +539,28 @@ export function BillingPage() {
               )}
             </div>
           )}
+
+      <ConfirmDialog
+        open={subStopOpen}
+        onOpenChange={(o) => !o && setSubStopOpen(false)}
+        title="Stop langganan?"
+        description={`Plan berbayar tetap aktif sampai ${formatDateTime(me?.subscription?.currentPeriodEnd)} — kamu tidak kehilangan sisa masa yang sudah dibayar. Setelah tanggal itu akun kembali ke plan Free dan batasnya menyesuaikan. Kamu bisa membatalkan penjadwalan ini kapan saja sebelum masa aktif habis.`}
+        confirmLabel="Stop di akhir masa aktif"
+        destructive
+        loading={subBusy}
+        onConfirm={() => void stopSubscription(false)}
+      />
+
+      <ConfirmDialog
+        open={subStopNowOpen}
+        onOpenChange={(o) => !o && setSubStopNowOpen(false)}
+        title="Berhenti langganan sekarang?"
+        description="Akses plan berbayar langsung berhenti sekarang juga dan akun kembali ke plan Free. Sisa masa aktif yang sudah dibayar tidak dikembalikan — untuk mengaktifkan lagi kamu perlu membeli plan."
+        confirmLabel="Berhenti sekarang"
+        destructive
+        loading={subBusy}
+        onConfirm={() => void stopSubscription(true)}
+      />
 
       <ConfirmDialog
         open={cancelConfirmOpen}

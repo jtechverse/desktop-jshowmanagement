@@ -285,6 +285,7 @@ export interface SubscriptionMe {
     currentPeriodStart: string | null;
     currentPeriodEnd: string | null;
     cancelledAt: string | null;
+    cancelAtPeriodEnd?: boolean;
   } | null;
   limits: {
     maxRundowns: number | null;
