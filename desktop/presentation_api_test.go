@@ -166,3 +166,138 @@ func TestFrameBytesCachePerSlide(t *testing.T) {
 		t.Fatal("empty frame for slide 1")
 	}
 }
+
+// seedDeckCache writes a prepared-deck cache (as prepare() would after
+// rendering) for sourcePath and returns the slide files.
+func seedDeckCache(t *testing.T, sourcePath string) []string {
+	t.Helper()
+	dir, err := deckCacheDir(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	f0 := filepath.Join(dir, "slide-000.jpg")
+	f1 := filepath.Join(dir, "slide-001.jpg")
+	writeSolidPNG(t, f0, 800, 450)
+	writeSolidPNG(t, f1, 800, 450)
+	meta := fmt.Sprintf(`{"title":"Deck Pulih","sourceType":"pdf","files":[%q,%q]}`, f0, f1)
+	if err := os.WriteFile(filepath.Join(dir, "deck.json"), []byte(meta), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return []string{f0, f1}
+}
+
+func TestResumePresentationRecoversLiveSession(t *testing.T) {
+	var liveID atomic.Int32
+	liveID.Store(42)
+	var actualFrames atomic.Int32
+	var lastSlide atomic.Value
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/rundowns/7/presentations/current":
+			w.Header().Set("Content-Type", "application/json")
+			if liveID.Load() == 42 {
+				fmt.Fprint(w, `{"presentation":{"id":42,"status":"live","currentSlideIndex":0},"frameSeq":3,"hasFrame":true,"frameSlideIndex":0}`)
+			} else {
+				fmt.Fprint(w, `{"presentation":null,"frameSeq":0,"hasFrame":false,"frameSlideIndex":null}`)
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/api/rundowns/7/presentations/42/frame":
+			if err := r.ParseMultipartForm(2 << 20); err != nil {
+				t.Errorf("parse multipart: %v", err)
+			}
+			if r.FormValue("preload") != "1" {
+				actualFrames.Add(1)
+				lastSlide.Store(r.FormValue("slideIndex"))
+			}
+			fmt.Fprint(w, `{"ok":true,"frameSeq":4,"slideIndex":1}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/rundowns/7/presentations/42/end":
+			liveID.Store(0)
+			fmt.Fprint(w, `{}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	pdfPath := filepath.Join(dir, "deck.pdf")
+	if err := os.WriteFile(pdfPath, minimalPDF("pulih"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seedDeckCache(t, pdfPath)
+
+	m := newPresentationManager()
+	m.client = srv.Client()
+	m.cacheRoot = t.TempDir() // isolate session.json
+	if err := os.WriteFile(m.sessionFilePath(), []byte(fmt.Sprintf(
+		`{"backendId":42,"rundownId":7,"sourcePath":%q,"current":1,"slideCount":2,"apiBase":%q}`,
+		pdfPath, srv.URL+"/api")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{presentations: m}
+
+	state, err := app.ResumePresentation(srv.URL+"/api", "tok123")
+	if err != nil {
+		t.Fatalf("ResumePresentation: %v", err)
+	}
+	if !state.Started || !state.Resumed || state.BackendID != 42 || state.Current != 1 || state.SlideCount != 2 {
+		t.Fatalf("resumed state=%+v", state)
+	}
+
+	// The recovered slide frame is re-pushed by the background worker.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if actualFrames.Load() >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got, _ := lastSlide.Load().(string); got != "1" {
+		t.Fatalf("re-pushed slide=%q frames=%d", got, actualFrames.Load())
+	}
+
+	// Clean end clears the recovery record so it cannot resurrect later.
+	if err := app.EndPresentation(); err != nil {
+		t.Fatalf("EndPresentation: %v", err)
+	}
+	if _, err := os.Stat(m.sessionFilePath()); !os.IsNotExist(err) {
+		t.Fatalf("session record still exists after end (err=%v)", err)
+	}
+}
+
+func TestResumePresentationStaleSessionIsCleared(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/rundowns/7/presentations/current" {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"presentation":null,"frameSeq":0,"hasFrame":false,"frameSlideIndex":null}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	m := newPresentationManager()
+	m.client = srv.Client()
+	m.cacheRoot = t.TempDir()
+	if err := os.WriteFile(m.sessionFilePath(), []byte(fmt.Sprintf(
+		`{"backendId":42,"rundownId":7,"sourcePath":%q,"current":0,"slideCount":2,"apiBase":%q}`,
+		"C:/somewhere/deck.pdf", srv.URL+"/api")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{presentations: m}
+
+	state, err := app.ResumePresentation(srv.URL+"/api", "tok123")
+	if err != nil {
+		t.Fatalf("ResumePresentation stale: %v", err)
+	}
+	if state.Started || state.Resumed {
+		t.Fatalf("stale resume should not start: %+v", state)
+	}
+	if _, err := os.Stat(m.sessionFilePath()); !os.IsNotExist(err) {
+		t.Fatalf("stale session record not cleared (err=%v)", err)
+	}
+}

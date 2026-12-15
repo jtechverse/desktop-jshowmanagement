@@ -511,8 +511,8 @@ export function ShowtimePage() {
                 {busy === 'hold' ? <Spinner /> : snapshot.isPaused ? <Play /> : <Pause />}
                 {snapshot.isPaused ? 'Lanjutkan' : 'Tahan'}
               </Button>
-              <Button size="lg" disabled={busy !== null} onClick={doNext}>
-                {busy === 'next' ? <Spinner /> : <SkipForward />} Segmen berikutnya
+              <Button size="lg" disabled={busy !== null} onClick={doNext} aria-label="Segmen berikutnya">
+                {busy === 'next' ? <Spinner /> : <SkipForward />} Next
               </Button>
               <Button variant="destructive" size="lg" disabled={busy !== null} onClick={() => setStopOpen(true)}>
                 <Square /> Akhiri show

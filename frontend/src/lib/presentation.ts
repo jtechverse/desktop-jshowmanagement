@@ -25,6 +25,8 @@ export interface PresentationState {
   backendId: number;
   title: string;
   slides: SlideInfo[] | null;
+  /** True only right after ResumePresentation recovered a previous session. */
+  resumed?: boolean;
 }
 
 function bindings(): WailsDesktopApp {
@@ -49,6 +51,18 @@ export async function startPresentation(rundownId: number): Promise<Presentation
   const token = getAccessToken();
   if (!token) throw new Error('Sesi login tidak ditemukan. Masuk lagi ya.');
   return (await bindings().StartPresentation!(rundownId, API_BASE_URL, token)) as PresentationState;
+}
+
+/**
+ * Re-attach to a presentation session left live by a previous app run
+ * (closed abruptly / crashed). Returns the current state with
+ * `resumed: true` when a session was recovered; a plain not-started state
+ * when there is nothing to resume.
+ */
+export async function resumePresentation(): Promise<PresentationState> {
+  const token = getAccessToken();
+  if (!token) throw new Error('Sesi login tidak ditemukan. Masuk lagi ya.');
+  return (await bindings().ResumePresentation!(API_BASE_URL, token)) as PresentationState;
 }
 
 export function pushPresentationToken(): void {

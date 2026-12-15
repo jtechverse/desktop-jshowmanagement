@@ -26,6 +26,7 @@ import {
   nextSlide,
   pickPresentationFile,
   preparePresentation,
+  resumePresentation,
   prevSlide,
   pushPresentationToken,
   showSlide,
@@ -76,8 +77,27 @@ export function PresentationPage() {
         ]);
         if (!alive) return;
         setRundowns(list.data);
-        if (current.rundownId) setRundownId(String(current.rundownId));
-        await applyState(current);
+        let effective = current;
+        // Crash/close recovery: if a previous run left a live presentation
+        // on the server, re-attach to it automatically instead of forcing
+        // the operator to start over (the backend would refuse a second
+        // live session anyway).
+        if (!current.started) {
+          try {
+            const resumed = await resumePresentation();
+            if (resumed.started) {
+              effective = resumed;
+              if (resumed.resumed) {
+                toast.success(`Sesi presentasi "${resumed.title}" dilanjutkan otomatis`);
+              }
+            }
+          } catch {
+            // Nothing to resume (no record / not logged in yet) — normal flow.
+          }
+        }
+        if (!alive) return;
+        if (effective.rundownId) setRundownId(String(effective.rundownId));
+        await applyState(effective);
       } catch (err) {
         if (alive) setError(apiErrorMessage(err, 'Gagal memuat data presentasi.'));
       }

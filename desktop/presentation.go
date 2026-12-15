@@ -57,6 +57,22 @@ type PresentationState struct {
 	BackendID  int         `json:"backendId"`
 	Title      string      `json:"title"`
 	Slides     []SlideInfo `json:"slides"`
+	// Resumed is true only on the state returned by ResumePresentation when
+	// a previous live session was recovered after a restart/crash.
+	Resumed bool `json:"resumed,omitempty"`
+}
+
+// persistedPresentationSession is the on-disk crash-recovery record: enough
+// to re-attach to a still-live backend presentation after the desktop app
+// is closed abruptly or crashes. Written on start and on every slide
+// change, cleared when the presentation ends cleanly.
+type persistedPresentationSession struct {
+	BackendID  int    `json:"backendId"`
+	RundownID  int    `json:"rundownId"`
+	SourcePath string `json:"sourcePath"`
+	Current    int    `json:"current"`
+	SlideCount int    `json:"slideCount"`
+	ApiBase    string `json:"apiBase"`
 }
 
 type preparedDeck struct {
@@ -325,6 +341,71 @@ func (m *presentationManager) doJSON(method, url string, payload any, out any) e
 		return json.Unmarshal(body, out)
 	}
 	return nil
+}
+
+func (m *presentationManager) getJSON(url string, out any) error {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+m.token)
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("backend menolak (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if out != nil {
+		return json.Unmarshal(body, out)
+	}
+	return nil
+}
+
+// --- crash-recovery persistence -------------------------------------------------
+
+func (m *presentationManager) sessionFilePath() string {
+	return filepath.Join(m.cacheRoot, "session.json")
+}
+
+// savePersistedLocked records the live session for crash recovery. Caller
+// must hold mu. No-ops unless a presentation is live.
+func (m *presentationManager) savePersistedLocked() {
+	if m.prep == nil || m.backendID == 0 {
+		return
+	}
+	sess := persistedPresentationSession{
+		BackendID:  m.backendID,
+		RundownID:  m.rundownID,
+		SourcePath: m.prep.sourcePath,
+		Current:    m.current,
+		SlideCount: len(m.prep.files),
+		ApiBase:    m.apiBase,
+	}
+	data, err := json.Marshal(sess)
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(m.cacheRoot, 0o755)
+	_ = os.WriteFile(m.sessionFilePath(), data, 0o644)
+}
+
+func (m *presentationManager) loadPersistedSession() (persistedPresentationSession, bool) {
+	data, err := os.ReadFile(m.sessionFilePath())
+	if err != nil {
+		return persistedPresentationSession{}, false
+	}
+	var sess persistedPresentationSession
+	if json.Unmarshal(data, &sess) != nil || sess.BackendID <= 0 || sess.RundownID <= 0 || sess.SourcePath == "" {
+		return persistedPresentationSession{}, false
+	}
+	return sess, true
+}
+
+func (m *presentationManager) clearPersistedSession() {
+	_ = os.Remove(m.sessionFilePath())
 }
 
 // frameTarget is an immutable snapshot of where/how to push a frame, taken
@@ -601,6 +682,9 @@ func (a *App) StartPresentation(rundownID int, apiBase string, accessToken strin
 	}
 	m.backendID = created.ID
 	m.rundownID = rundownID
+	// Persist immediately: even if the first frame push fails (or the app
+	// dies right after), ResumePresentation can re-attach to this session.
+	m.savePersistedLocked()
 
 	if err := m.pushCurrentFrameLocked(); err != nil {
 		return m.stateLocked(), fmt.Errorf("presentasi live di backend, tetapi frame pertama gagal terkirim: %w", err)
@@ -610,6 +694,82 @@ func (a *App) StartPresentation(rundownID int, apiBase string, accessToken strin
 	m.startPushWorkerLocked()
 	go m.preloadNeighbors(m.current)
 	return m.stateLocked(), nil
+}
+
+// ResumePresentation re-attaches to a still-live backend presentation left
+// behind by a previous app run (window closed for good, crash, kill). The
+// persisted session record (written on start and every slide change) names
+// the backend presentation; the deck is re-prepared from its on-disk slide
+// cache, the saved slide becomes current again, its frame is re-pushed by
+// the background worker, and neighbors are preloaded — monitors resume
+// showing the deck without the operator starting over. If the backend
+// session is gone (or was ended/deleted elsewhere) the record is cleared
+// and the current (not-started) state is returned without error.
+func (a *App) ResumePresentation(apiBase string, accessToken string) (PresentationState, error) {
+	a.presentations.mu.Lock()
+	defer a.presentations.mu.Unlock()
+	m := a.presentations
+	if m.backendID > 0 {
+		// Already live in this process (e.g. app was only hidden to tray).
+		return m.stateLocked(), nil
+	}
+	sess, ok := m.loadPersistedSession()
+	if !ok {
+		return m.stateLocked(), nil
+	}
+	if accessToken == "" {
+		return m.stateLocked(), fmt.Errorf("sesi login tidak ditemukan. Masuk lagi ya.")
+	}
+	m.apiBase = strings.TrimRight(apiBase, "/")
+	if m.apiBase == "" {
+		m.apiBase = strings.TrimRight(sess.ApiBase, "/")
+	}
+	m.token = accessToken
+
+	var current struct {
+		Presentation *struct {
+			ID                int    `json:"id"`
+			Status            string `json:"status"`
+			CurrentSlideIndex int    `json:"currentSlideIndex"`
+		} `json:"presentation"`
+	}
+	err := m.getJSON(m.backendURL(fmt.Sprintf("/rundowns/%d/presentations/current", sess.RundownID)), &current)
+	if err != nil || current.Presentation == nil || current.Presentation.ID != sess.BackendID || current.Presentation.Status != "live" {
+		// Backend no longer has this session (ended, deleted, or the row was
+		// cleaned up): drop the stale recovery record and stay not-started.
+		m.clearPersistedSession()
+		return m.stateLocked(), nil
+	}
+
+	deck, err := m.prepare(sess.SourcePath)
+	if err != nil {
+		// Keep the record: restoring the source file and reopening the page
+		// retries the resume. Nothing is live in this process yet.
+		return m.stateLocked(), fmt.Errorf("sesi presentasi lama masih live di server, tetapi file sumber tidak bisa disiapkan lagi (%s): %w", sess.SourcePath, err)
+	}
+	m.prep = deck
+	m.encodeMu.Lock()
+	m.frameCache = map[int][]byte{}
+	m.previewCache = map[int]string{}
+	m.encodeMu.Unlock()
+	m.current = sess.Current
+	if m.current < 0 {
+		m.current = 0
+	}
+	if m.current >= len(deck.files) {
+		m.current = len(deck.files) - 1
+	}
+	m.backendID = sess.BackendID
+	m.rundownID = sess.RundownID
+	m.savePersistedLocked()
+
+	m.startPushWorkerLocked()
+	m.enqueuePushLocked() // re-push the recovered slide frame via the worker
+	go m.preloadNeighbors(m.current)
+
+	st := m.stateLocked()
+	st.Resumed = true
+	return st, nil
 }
 
 func (a *App) SetPresentationToken(accessToken string) {
@@ -634,6 +794,7 @@ func (a *App) ShowSlide(index int) (PresentationState, error) {
 	// Background worker uploads (and preloads neighbors); returning now
 	// keeps the operator UI responsive and lets rapid advances coalesce.
 	m.enqueuePushLocked()
+	m.savePersistedLocked()
 	return m.stateLocked(), nil
 }
 
@@ -649,6 +810,7 @@ func (a *App) NextSlide() (PresentationState, error) {
 	}
 	m.current++
 	m.enqueuePushLocked()
+	m.savePersistedLocked()
 	return m.stateLocked(), nil
 }
 
@@ -664,6 +826,7 @@ func (a *App) PrevSlide() (PresentationState, error) {
 	}
 	m.current--
 	m.enqueuePushLocked()
+	m.savePersistedLocked()
 	return m.stateLocked(), nil
 }
 
@@ -685,7 +848,12 @@ func (a *App) EndPresentation() error {
 		close(m.pushCh)
 		m.pushCh = nil
 	}
-	return m.doJSON(http.MethodPost, m.backendURL(fmt.Sprintf("/rundowns/%d/presentations/%d/end", rundownID, backendID)), map[string]any{}, nil)
+	if err := m.doJSON(http.MethodPost, m.backendURL(fmt.Sprintf("/rundowns/%d/presentations/%d/end", rundownID, backendID)), map[string]any{}, nil); err != nil {
+		return err
+	}
+	// Clean end: no crash-recovery record may resurrect this session.
+	m.clearPersistedSession()
+	return nil
 }
 
 func (a *App) GetPresentationState() PresentationState {

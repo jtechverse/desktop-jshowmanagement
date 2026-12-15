@@ -27,6 +27,7 @@ interface WailsDesktopApp {
   PreparePresentation?: (path: string) => Promise<unknown>;
   GetSlidePreview?: (index: number) => Promise<string>;
   StartPresentation?: (rundownId: number, apiBase: string, accessToken: string) => Promise<unknown>;
+  ResumePresentation?: (apiBase: string, accessToken: string) => Promise<unknown>;
   SetPresentationToken?: (accessToken: string) => void;
   ShowSlide?: (index: number) => Promise<unknown>;
   NextSlide?: () => Promise<unknown>;
