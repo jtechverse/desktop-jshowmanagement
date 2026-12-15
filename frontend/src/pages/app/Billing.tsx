@@ -6,7 +6,6 @@ import {
   ExternalLink,
   Landmark,
   QrCode,
-  Smartphone,
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -21,21 +20,13 @@ import { api, apiErrorMessage } from '@/lib/api';
 import type { PaymentTransaction, Plan, SubscriptionMe } from '@/lib/types';
 import { cn, formatDateTime, formatIDR } from '@/lib/utils';
 
-type PayMethod = 'bank_transfer' | 'qris' | 'e_wallet';
+type PayMethod = 'bank_transfer' | 'qris';
 
 const BANKS = [
-  { value: 'bca', label: 'BCA' },
   { value: 'bri', label: 'BRI' },
-  { value: 'mandiri', label: 'Mandiri' },
-  { value: 'permata', label: 'Permata' },
   { value: 'bni', label: 'BNI' },
-];
-
-const EWALLETS = [
-  { value: 'ovo', label: 'OVO' },
-  { value: 'gopay', label: 'GoPay' },
-  { value: 'dana', label: 'DANA' },
-  { value: 'shopeepay', label: 'ShopeePay' },
+  { value: 'mandiri', label: 'Mandiri' },
+  { value: 'bsi', label: 'BSI' },
 ];
 
 export function BillingPage() {
@@ -47,8 +38,7 @@ export function BillingPage() {
 
   const [selectedCode, setSelectedCode] = useState('pro');
   const [method, setMethod] = useState<PayMethod>('bank_transfer');
-  const [bank, setBank] = useState('bca');
-  const [ewallet, setEwallet] = useState('ovo');
+  const [bank, setBank] = useState('bri');
   const [checkingOut, setCheckingOut] = useState(false);
   const [transaction, setTransaction] = useState<PaymentTransaction | null>(null);
   const [history, setHistory] = useState<PaymentTransaction[]>([]);
@@ -121,7 +111,6 @@ export function BillingPage() {
     try {
       const body: Record<string, string> = { planCode: plan.code, paymentType: method };
       if (method === 'bank_transfer') body.bank = bank;
-      if (method === 'e_wallet') body.ewalletType = ewallet;
       const res = await api.post<PaymentTransaction>('/billing/checkout', body);
       setTransaction(res.data);
       toast.success('Transaksi dibuat — selesaikan pembayaran');
@@ -247,11 +236,10 @@ export function BillingPage() {
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-3" role="radiogroup" aria-label="Metode pembayaran">
+          <div className="grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="Metode pembayaran">
             {[
-              { value: 'bank_transfer' as PayMethod, label: 'Virtual Account', desc: 'BCA, BRI, Mandiri, Permata, BNI', icon: Landmark },
-              { value: 'qris' as PayMethod, label: 'QRIS', desc: 'Semua e-wallet & m-banking', icon: QrCode },
-              { value: 'e_wallet' as PayMethod, label: 'E-Wallet', desc: 'OVO, GoPay, DANA, ShopeePay', icon: Smartphone },
+              { value: 'bank_transfer' as PayMethod, label: 'Virtual Account', desc: 'BRI, BNI, Mandiri, BSI', icon: Landmark },
+              { value: 'qris' as PayMethod, label: 'QRIS GoPay', desc: 'Sumber dana GoPay', icon: QrCode },
             ].map((m) => (
               <button
                 key={m.value}
@@ -284,23 +272,9 @@ export function BillingPage() {
               </Select>
             </div>
           )}
-          {method === 'e_wallet' && (
-            <div className="max-w-xs space-y-1.5">
-              <label className="text-sm font-medium" htmlFor="ewallet-select">E-wallet</label>
-              <Select value={ewallet} onValueChange={setEwallet}>
-                <SelectTrigger id="ewallet-select"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {EWALLETS.map((b) => (
-                    <SelectItem key={b.value} value={b.value}>{b.label}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
-
           <Button size="lg" className="w-full sm:w-auto" disabled={checkingOut || !selected} onClick={() => void submitCheckout()}>
             {checkingOut && <Spinner />}
-            Bayar {selected ? formatIDR(selected.priceIdr) : ''} via {method === 'bank_transfer' ? 'Virtual Account' : method === 'qris' ? 'QRIS' : 'E-Wallet'}
+            Bayar {selected ? formatIDR(selected.priceIdr) : ''} via {method === 'bank_transfer' ? `Virtual Account ${bank.toUpperCase()}` : 'QRIS GoPay'}
           </Button>
           <p className="text-xs text-muted-foreground">
             Transaksi diproses Midtrans. Masa aktif bertambah {selected?.periodDays ?? 30} hari dari masa aktif berjalan (atau dari sekarang bila sudah habis).
@@ -340,7 +314,7 @@ export function BillingPage() {
               {transaction.deeplink && (
                 <Button asChild className="mt-4" variant="secondary">
                   <a href={transaction.deeplink} target="_blank" rel="noreferrer">
-                    Buka aplikasi e-wallet <ExternalLink />
+                    Buka aplikasi GoPay <ExternalLink />
                   </a>
                 </Button>
               )}

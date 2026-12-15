@@ -186,7 +186,7 @@ export function LandingPage() {
               </p>
               <h2 className="mt-2 font-display text-3xl font-bold tracking-tight">Mulai gratis, upgrade per bulan</h2>
               <p className="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-muted-foreground">
-                Langganan bulanan bisa dibayar lewat virtual account, QRIS, atau e-wallet. Batalkan kapan saja — tidak ada kontrak tahunan.
+                Langganan bulanan bisa dibayar lewat virtual account (BRI, BNI, Mandiri, BSI) atau QRIS GoPay. Batalkan kapan saja — tidak ada kontrak tahunan.
               </p>
             </div>
             <div className="mt-10 grid gap-4 md:grid-cols-3">
@@ -224,7 +224,7 @@ export function LandingPage() {
             </div>
             <p className="mt-6 flex items-center justify-center gap-2 text-center text-xs text-muted-foreground">
               <Sparkles className="h-3.5 w-3.5 text-primary" />
-              Pembayaran diproses aman oleh Midtrans — virtual account bank, QRIS, dan e-wallet.
+              Pembayaran diproses aman oleh Midtrans — virtual account bank dan QRIS GoPay.
             </p>
           </div>
         </section>
