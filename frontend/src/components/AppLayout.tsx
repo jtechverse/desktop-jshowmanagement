@@ -13,7 +13,9 @@ import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Brand } from '@/components/Brand';
+import { BroadcastCenter } from '@/components/BroadcastCenter';
 import { DesktopUpdateBanner } from '@/components/DesktopUpdateBanner';
+import { SidebarBanner } from '@/components/SidebarBanner';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -100,6 +102,8 @@ export function AppLayout() {
             </NavLink>
           ))}
         </nav>
+
+        <SidebarBanner />
 
         <div className="mt-auto space-y-3">
           <div className="rounded-2xl border border-border bg-card p-4">
@@ -206,6 +210,10 @@ export function AppLayout() {
                 : `Plan: ${sub.plan.name} (rundown ${sub.usage.rundowns}/${sub.limits.maxRundowns ?? '∞'})`
               : 'Memuat status langganan…'}
           </div>
+          <div className="mb-5 lg:hidden">
+            <SidebarBanner />
+          </div>
+          <BroadcastCenter />
           <DesktopUpdateBanner />
           <Outlet
             context={{

@@ -43,6 +43,8 @@ interface WailsDesktopApp {
   // Auto-update bindings (desktop only). Typed properly in lib/update.ts.
   CheckDesktopUpdate?: (apiBase: string) => Promise<unknown>;
   InstallDesktopUpdate?: (info: unknown) => Promise<void>;
+  // Native toast notification from the system tray (desktop only).
+  ShowBroadcastNotification?: (title: string, message: string) => Promise<void>;
 }
 
 interface Window {

@@ -8,3 +8,7 @@ import "fmt"
 func spawnInstallerHelper(string) error {
 	return fmt.Errorf("auto-update hanya didukung di Windows")
 }
+
+func spawnPowerShellFile(string, ...string) error {
+	return fmt.Errorf("helper PowerShell hanya didukung di Windows")
+}

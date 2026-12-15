@@ -1,4 +1,5 @@
 import { io, type Socket } from 'socket.io-client';
+import { isDesktopApp } from './platform';
 import { getAccessToken } from './token';
 
 export const SOCKET_URL = import.meta.env.VITE_SOCKET_URL ?? window.location.origin;
@@ -20,7 +21,8 @@ export function getSocket(): Socket {
       reconnectionDelay: 800,
       reconnectionDelayMax: 5_000,
       timeout: 10_000,
-      auth: (cb) => cb({ token: getAccessToken() ?? '' }),
+      auth: (cb) =>
+        cb({ token: getAccessToken() ?? '', platform: isDesktopApp() ? 'desktop' : 'web' }),
     });
   }
   return socket;

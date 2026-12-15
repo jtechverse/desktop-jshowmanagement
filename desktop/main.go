@@ -16,6 +16,7 @@ var embeddedAssets embed.FS
 
 func main() {
 	app := NewApp()
+	startTray(app)
 
 	assets, err := fs.Sub(embeddedAssets, "frontend/dist")
 	if err != nil {
@@ -32,7 +33,8 @@ func main() {
 			Assets: assets,
 		},
 		BackgroundColour: options.NewRGB(15, 15, 16),
-		OnStartup:        app.startup,
+		HideWindowOnClose: true,
+		OnStartup:         app.startup,
 		Bind: []interface{}{
 			app,
 		},

@@ -5,7 +5,9 @@ import {
   CreditCard,
   ExternalLink,
   Landmark,
+  Percent,
   QrCode,
+  X,
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -15,9 +17,10 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton, Spinner } from '@/components/ui/feedback';
+import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { api, apiErrorMessage } from '@/lib/api';
-import type { PaymentTransaction, Plan, SubscriptionMe } from '@/lib/types';
+import type { DiscountQuote, PaymentTransaction, Plan, SubscriptionMe } from '@/lib/types';
 import { cn, formatDateTime, formatIDR } from '@/lib/utils';
 
 type PayMethod = 'bank_transfer' | 'qris';
@@ -39,6 +42,9 @@ export function BillingPage() {
   const [selectedCode, setSelectedCode] = useState('pro');
   const [method, setMethod] = useState<PayMethod>('bank_transfer');
   const [bank, setBank] = useState('bri');
+  const [discountInput, setDiscountInput] = useState('');
+  const [discountQuote, setDiscountQuote] = useState<DiscountQuote | null>(null);
+  const [applyingDiscount, setApplyingDiscount] = useState(false);
   const [checkingOut, setCheckingOut] = useState(false);
   const [transaction, setTransaction] = useState<PaymentTransaction | null>(null);
   const [history, setHistory] = useState<PaymentTransaction[]>([]);
@@ -101,6 +107,26 @@ export function BillingPage() {
     [loadAll, outlet],
   );
 
+  const applyDiscount = async () => {
+    const code = discountInput.trim();
+    if (!code) {
+      toast.error('Masukkan kode diskon terlebih dahulu.');
+      return;
+    }
+    if (!selectedCode) return;
+    setApplyingDiscount(true);
+    try {
+      const res = await api.post<DiscountQuote>('/billing/discounts/validate', { code, planCode: selectedCode });
+      setDiscountQuote(res.data);
+      toast.success(`Kode ${res.data.code} terpasang — hemat ${formatIDR(res.data.discountAmountIdr)}`);
+    } catch (err) {
+      setDiscountQuote(null);
+      toast.error(apiErrorMessage(err, 'Kode diskon tidak valid.'));
+    } finally {
+      setApplyingDiscount(false);
+    }
+  };
+
   const submitCheckout = async () => {
     const plan = plans.find((p) => p.code === selectedCode);
     if (!plan || plan.priceIdr === 0) {
@@ -111,6 +137,7 @@ export function BillingPage() {
     try {
       const body: Record<string, string> = { planCode: plan.code, paymentType: method };
       if (method === 'bank_transfer') body.bank = bank;
+      if (discountQuote) body.discountCode = discountQuote.code;
       const res = await api.post<PaymentTransaction>('/billing/checkout', body);
       setTransaction(res.data);
       toast.success('Transaksi dibuat — selesaikan pembayaran');
@@ -202,7 +229,10 @@ export function BillingPage() {
               <button
                 key={plan.code}
                 type="button"
-                onClick={() => setSelectedCode(plan.code)}
+                onClick={() => {
+                  setSelectedCode(plan.code);
+                  setDiscountQuote(null);
+                }}
                 aria-pressed={active}
                 className={cn(
                   'rounded-2xl border p-5 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -272,10 +302,58 @@ export function BillingPage() {
               </Select>
             </div>
           )}
+          <div className="max-w-md space-y-1.5">
+            <label className="text-sm font-medium" htmlFor="discount-code">Kode diskon</label>
+            {discountQuote ? (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-success/40 bg-success/10 px-3.5 py-2.5">
+                <span className="flex items-center gap-2 text-sm font-medium text-success">
+                  <Percent className="h-4 w-4" />
+                  {discountQuote.code} — potongan {formatIDR(discountQuote.discountAmountIdr)}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Hapus kode diskon"
+                  onClick={() => {
+                    setDiscountQuote(null);
+                    setDiscountInput('');
+                  }}
+                >
+                  <X />
+                </Button>
+              </div>
+            ) : (
+              <div className="flex gap-2">
+                <Input
+                  id="discount-code"
+                  value={discountInput}
+                  onChange={(e) => setDiscountInput(e.target.value)}
+                  placeholder="Mis. HEMAT20"
+                  className="uppercase"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void applyDiscount();
+                    }
+                  }}
+                />
+                <Button variant="secondary" disabled={applyingDiscount || !discountInput.trim()} onClick={() => void applyDiscount()}>
+                  {applyingDiscount && <Spinner />}
+                  Terapkan
+                </Button>
+              </div>
+            )}
+          </div>
+
           <Button size="lg" className="w-full sm:w-auto" disabled={checkingOut || !selected} onClick={() => void submitCheckout()}>
             {checkingOut && <Spinner />}
-            Bayar {selected ? formatIDR(selected.priceIdr) : ''} via {method === 'bank_transfer' ? `Virtual Account ${bank.toUpperCase()}` : 'QRIS GoPay'}
+            Bayar {discountQuote ? formatIDR(discountQuote.finalAmountIdr) : selected ? formatIDR(selected.priceIdr) : ''} via {method === 'bank_transfer' ? `Virtual Account ${bank.toUpperCase()}` : 'QRIS GoPay'}
           </Button>
+          {discountQuote && selected && (
+            <p className="-mt-2 text-xs text-muted-foreground">
+              Harga awal <span className="line-through">{formatIDR(discountQuote.originalAmountIdr)}</span> · diskon {discountQuote.code} −{formatIDR(discountQuote.discountAmountIdr)}
+            </p>
+          )}
           <p className="text-xs text-muted-foreground">
             Transaksi diproses Midtrans. Masa aktif bertambah {selected?.periodDays ?? 30} hari dari masa aktif berjalan (atau dari sekarang bila sudah habis).
           </p>
@@ -296,6 +374,11 @@ export function BillingPage() {
                 <Badge variant={isPaidNow ? 'success' : transaction.status === 'failed' ? 'destructive' : 'secondary'}>{transaction.status}</Badge>
               </div>
               <p className="mt-1 font-mono text-xs text-muted-foreground">{transaction.orderId}</p>
+              {transaction.discountAmountIdr > 0 && (
+                <p className="mt-1 text-xs text-success">
+                  Diskon {transaction.discountCode} −{formatIDR(transaction.discountAmountIdr)} · dibayar {formatIDR(transaction.amountIdr)}
+                </p>
+              )}
 
               {transaction.vaNumber && (
                 <div className="mt-4 flex flex-wrap items-center gap-2">

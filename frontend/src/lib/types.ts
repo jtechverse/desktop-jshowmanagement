@@ -213,6 +213,8 @@ export interface PaymentTransaction {
   currency: string;
   status: string;
   paymentType: string | null;
+  discountCode: string | null;
+  discountAmountIdr: number;
   vaNumber: string | null;
   vaBank: string | null;
   paymentCode: string | null;
@@ -221,6 +223,37 @@ export interface PaymentTransaction {
   paidAt: string | null;
   expiresAt: string | null;
   createdAt: string | null;
+}
+
+export interface DiscountQuote {
+  code: string;
+  originalAmountIdr: number;
+  discountAmountIdr: number;
+  finalAmountIdr: number;
+}
+
+export interface BannerInfo {
+  id: string;
+  title: string;
+  message: string;
+  url: string | null;
+  severity: string;
+  startsAt: string | null;
+  endsAt: string | null;
+  isActive: boolean;
+  sortOrder: number;
+}
+
+export interface BroadcastInfo {
+  id: string;
+  title: string;
+  message: string;
+  audience: string;
+  planCode: string | null;
+  level: string;
+  startsAt: string | null;
+  endsAt: string | null;
+  isActive: boolean;
 }
 
 export interface SubscriptionMe {
