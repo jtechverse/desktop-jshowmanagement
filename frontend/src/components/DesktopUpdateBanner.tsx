@@ -18,6 +18,8 @@ import { isDesktopApp } from '@/lib/platform';
  * Update wajib (mandatory) tidak bisa ditutup — tapi aplikasi tetap bisa
  * dipakai normal sampai pengguna memasangnya.
  */
+const dismissKey = (version: string) => `jshow-update-dismissed:${version}`;
+
 export function DesktopUpdateBanner() {
   const [info, setInfo] = useState<DesktopUpdateInfo | null>(null);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
@@ -30,7 +32,18 @@ export function DesktopUpdateBanner() {
 
     const onAvailable = (e: Event) => {
       const detail = (e as CustomEvent<DesktopUpdateInfo>).detail;
-      if (detail?.updateAvailable && detail.version) setInfo(detail);
+      if (!detail?.updateAvailable || !detail.version) return;
+      // Remembered dismissal (per version, this device) — the user pressed
+      // "Nanti saja" once; don't nag on every relaunch. Mandatory updates
+      // always show. A newer version has a different key and re-appears.
+      if (!detail.mandatory) {
+        try {
+          if (window.localStorage.getItem(dismissKey(detail.version)) === '1') return;
+        } catch {
+          // storage unavailable (privacy mode) — fall back to showing it
+        }
+      }
+      setInfo(detail);
     };
     window.addEventListener(DESKTOP_UPDATE_EVENT, onAvailable);
 
@@ -115,7 +128,18 @@ export function DesktopUpdateBanner() {
               Unduh & pasang
             </Button>
             {!info.mandatory && (
-              <Button size="sm" variant="ghost" onClick={() => setDismissedVersion(info.version)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setDismissedVersion(info.version);
+                  try {
+                    window.localStorage.setItem(dismissKey(info.version), '1');
+                  } catch {
+                    // in-memory dismissal above still applies for this run
+                  }
+                }}
+              >
                 Nanti saja
               </Button>
             )}

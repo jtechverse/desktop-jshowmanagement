@@ -2,7 +2,15 @@
 
 package main
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+	"os"
+)
+
+func exitProcessForUpdate(_ context.Context) {
+	os.Exit(0)
+}
 
 // Auto-update saat ini hanya didukung di Windows (platform desktop resmi).
 func spawnInstallerHelper(string) error {

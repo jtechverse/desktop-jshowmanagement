@@ -139,6 +139,21 @@
   }
 }
 
+/* Stage-monitor HOLD edge indicator: slow breathing pulse around the
+   whole viewport while the show is held. */
+@keyframes hold-edge-pulse {
+  from {
+    opacity: 0.3;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.hold-edge-indicator {
+  animation: hold-edge-pulse 1.6s ease-in-out infinite alternate;
+}
+
 @utility bg-brand-gradient {
   background-image: var(--js-gradient-primary);
 }

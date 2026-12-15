@@ -291,7 +291,7 @@ $source = ` + psQuote(sourceExe) + `
 $backup = "$target.bak"
 $waitPid = ` + strconv.Itoa(pid) + `
 try {
-    $deadline = (Get-Date).AddSeconds(30)
+    $deadline = (Get-Date).AddSeconds(60)
     while ((Get-Process -Id $waitPid -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) {
         Start-Sleep -Milliseconds 300
     }
@@ -305,7 +305,18 @@ try {
     if (-not $installed) {
         Copy-Item $backup $target -Force
     }
-    Start-Process -FilePath $target
+    # Relaunch with retries: right after replacement an AV scanner can
+    # momentarily lock the new exe, and a single Start-Process failure
+    # previously left the user with no running app at all.
+    $launched = $false
+    foreach ($attempt in 1..5) {
+        try {
+            Start-Process -FilePath $target -WorkingDirectory (Split-Path -Parent $target)
+            $launched = $true
+            break
+        } catch { Start-Sleep -Milliseconds 800 }
+    }
+    if (-not $launched) { Start-Process -FilePath $target }
 } finally {
     Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $source -Force -ErrorAction SilentlyContinue
@@ -364,11 +375,13 @@ func (a *App) InstallDesktopUpdate(info UpdateInfo) error {
 		"percent": 100,
 	})
 	// Beri frontend waktu menampilkan status "memasang" sebelum keluar.
+	// exitProcessForUpdate benar-benar mengakhiri proses (termasuk systray):
+	// runtime.Quit saja tidak cukup karena goroutine systray menahan proses
+	// tetap hidup — helper pemasang lalu tidak bisa menimpa exe yang masih
+	// terkunci, memulihkan exe lama, dan update tidak pernah terpasang.
 	go func() {
 		time.Sleep(600 * time.Millisecond)
-		if a.ctx != nil {
-			runtime.Quit(a.ctx)
-		}
+		exitProcessForUpdate(a.ctx)
 	}()
 	return nil
 }

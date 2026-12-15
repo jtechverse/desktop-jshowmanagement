@@ -383,12 +383,17 @@ func (e *resolumeEngine) resolvedMarkersLocked() []resolvedMarker {
 func (e *resolumeEngine) sync(s ShowSync, now time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if s.SessionID != e.sessionID {
-		e.sessionID = s.SessionID
+	// SessionID 0 means "no session known" (e.g. a heartbeat cleanup or a
+	// backend prime before any show sync) — it must never wipe counters
+	// accumulated by the real session.
+	if s.SessionID != 0 && e.sessionID != 0 && s.SessionID != e.sessionID {
 		e.fired = map[string]bool{}
 		e.firedCount = 0
 		e.lastFired = nil
 		e.lastSegFiredID = 0
+	}
+	if s.SessionID != 0 {
+		e.sessionID = s.SessionID
 	}
 	if s.PositionSec < 0 || math.IsNaN(s.PositionSec) {
 		s.PositionSec = 0
@@ -458,10 +463,12 @@ func (e *resolumeEngine) tick(now time.Time) {
 
 	// Segment-start markers fire on segment entry (also while paused, since
 	// the stage visually changed), once per entry — re-entering a segment
-	// via BACK fires again.
-	if e.segmentChanged {
+	// via BACK fires again. The flag is only consumed once the show is
+	// actually running, so an entry observed during a paused/not-running
+	// transient still fires when the show starts.
+	if e.segmentChanged && e.running && e.segmentID > 0 {
 		e.segmentChanged = false
-		if e.running && e.segmentID > 0 && e.segmentID != e.lastSegFiredID {
+		if e.segmentID != e.lastSegFiredID {
 			for _, m := range markers {
 				if !m.Enabled || m.TriggerType != "segment_start" || m.SegmentID != e.segmentID {
 					continue
@@ -605,7 +612,24 @@ func (a *App) TestTrigger(m ClipMapping) error {
 	a.resolume.mu.Lock()
 	settings := a.resolume.settings
 	a.resolume.mu.Unlock()
-	return a.resolume.sender.Send(addressFor(validated), validated.Value, settings.Host, settings.Port)
+	addr := addressFor(validated)
+	if err := a.resolume.sender.Send(addr, validated.Value, settings.Host, settings.Port); err != nil {
+		return err
+	}
+	// Manual test fires count toward the same session indicator as
+	// automatic ones — the operator verifying a marker must see it move.
+	a.resolume.mu.Lock()
+	a.resolume.firedCount++
+	a.resolume.lastFired = &FiredEvent{
+		MappingID:   validated.ID,
+		Name:        validated.Name,
+		Address:     addr,
+		Value:       validated.Value,
+		TimecodeSec: validated.TimecodeSec,
+		At:          time.Now().Format(time.RFC3339),
+	}
+	a.resolume.mu.Unlock()
+	return nil
 }
 
 func (a *App) SyncShowPosition(s ShowSync) {
@@ -616,18 +640,28 @@ func (a *App) GetResolumeStatus() ResolumeStatus {
 	return a.resolume.status()
 }
 
+// primeBackend snapshots the current session fields under lock (reading
+// them unlocked raced the engine tick) and re-syncs with the rundown +
+// credentials needed to fetch backend markers.
+func (e *resolumeEngine) primeBackend(rundownID int, apiBase string, accessToken string) {
+	e.mu.Lock()
+	sid, pos, running, paused, seg := e.sessionID, e.lastPosition, e.running, e.paused, e.segmentID
+	e.mu.Unlock()
+	e.sync(ShowSync{
+		SessionID:   sid,
+		PositionSec: pos,
+		Running:     running,
+		Paused:      paused,
+		RundownID:   rundownID,
+		SegmentID:   seg,
+		APIBase:     apiBase,
+		AccessToken: accessToken,
+	}, time.Now())
+}
+
 // SetResolumeBackend primes the engine with the rundown + credentials to
 // fetch backend markers from (called by the frontend when a rundown is
 // selected, and refreshed by every show-position heartbeat).
 func (a *App) SetResolumeBackend(rundownID int, apiBase string, accessToken string) {
-	a.resolume.sync(ShowSync{
-		SessionID:   a.resolume.sessionID,
-		PositionSec: a.resolume.lastPosition,
-		Running:     a.resolume.running,
-		Paused:      a.resolume.paused,
-		RundownID:   rundownID,
-		SegmentID:   a.resolume.segmentID,
-		APIBase:     apiBase,
-		AccessToken: accessToken,
-	}, time.Now())
+	a.resolume.primeBackend(rundownID, apiBase, accessToken)
 }

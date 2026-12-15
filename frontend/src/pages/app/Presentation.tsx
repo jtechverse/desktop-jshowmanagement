@@ -231,7 +231,7 @@ export function PresentationPage() {
     <div className="space-y-5">
       <Header />
 
-      <div className="grid items-start gap-4 xl:grid-cols-[360px_1fr]">
+      <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[360px_minmax(0,1fr)]">
         <div className="space-y-4">
           <Card>
             <CardHeader className="pb-3">

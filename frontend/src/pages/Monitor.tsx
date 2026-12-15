@@ -628,6 +628,21 @@ export function MonitorPage() {
           )}
         </main>
       )}
+
+      {/* HOLD edge indicator: slow red/orange breathing frame on every
+          screen edge while the show is held — visible in every display
+          mode (including pure presentation), gone the moment it resumes. */}
+      {gate === 'ok' && phase === 'hold' && (
+        <div
+          className="hold-edge-indicator pointer-events-none fixed inset-0 z-50 border-[6px] border-red-500"
+          style={{
+            boxShadow:
+              'inset 0 0 36px rgba(249, 115, 22, 0.55), inset 0 0 10px rgba(239, 68, 68, 0.85)',
+          }}
+          role="status"
+          aria-label="Show sedang ditahan"
+        />
+      )}
     </div>
   );
 }

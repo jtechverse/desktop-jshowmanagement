@@ -130,12 +130,14 @@ export function ResolumePage() {
 
   useEffect(() => {
     if (!desktop) return;
-    const t = setInterval(() => {
+    const pollStatus = () => {
       void getResolumeStatusSafe().then((st) => {
         // Skip the state write (and re-render) when nothing changed.
         if (st) setStatus((prev) => (JSON.stringify(prev) === JSON.stringify(st) ? prev : st));
       });
-    }, 2_000);
+    };
+    pollStatus();
+    const t = setInterval(pollStatus, 2_000);
     return () => clearInterval(t);
   }, [desktop]);
 
@@ -322,7 +324,7 @@ export function ResolumePage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 space-y-5">
       <div>
         <h1 className="flex items-center gap-2.5 font-display text-2xl font-bold tracking-tight sm:text-3xl">
           <MonitorPlay className="h-7 w-7 text-primary" /> Resolume OSC
@@ -352,8 +354,8 @@ export function ResolumePage() {
         </Card>
       )}
 
-      <div className="grid items-start gap-4 xl:grid-cols-[360px_1fr]">
-        <div className="space-y-4">
+      <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[360px_minmax(0,1fr)]">
+        <div className="min-w-0 space-y-4">
           <Card>
             <CardHeader className="pb-3">
               <CardTitle className="text-base">Rundown</CardTitle>
@@ -501,7 +503,7 @@ export function ResolumePage() {
           </Card>
         </div>
 
-        <Card>
+        <Card className="min-w-0">
           <CardHeader className="pb-3">
             <CardTitle className="text-base">Marker rundown ini ({markers.length})</CardTitle>
           </CardHeader>
