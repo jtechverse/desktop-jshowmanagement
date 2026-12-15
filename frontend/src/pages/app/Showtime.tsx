@@ -45,6 +45,9 @@ export function ShowtimePage() {
   const { id } = useParams();
   const rundownId = Number(id);
   const navigate = useNavigate();
+  // Hook order matters: this MUST stay above every conditional return
+  // (the `if (loading)` skeleton below) or React throws a hooks invariant.
+  const authIsAdmin = useAuthStore((s) => s.user?.isAdmin);
   const [detail, setDetail] = useState<RundownDetail | null>(null);
   const [snapshot, setSnapshot] = useState<SessionSnapshot | null>(null);
   const [receivedAt, setReceivedAt] = useState(() => Date.now());
@@ -268,7 +271,7 @@ export function ShowtimePage() {
   const role = detail?.myRole;
   const canControl = role === 'owner' || role === 'manager';
   const isCrew = role === 'crew';
-  const isPlatformAdmin = Boolean(useAuthStore((s) => s.user?.isAdmin));
+  const isPlatformAdmin = Boolean(authIsAdmin);
 
   const startShow = async () => {
     setBusy('start');
