@@ -24,6 +24,7 @@ import { LoginPage } from '@/pages/auth/Login';
 import { RegisterPage } from '@/pages/auth/Register';
 import { ResetPasswordPage } from '@/pages/auth/ResetPassword';
 import { VerifyEmailPage } from '@/pages/auth/VerifyEmail';
+import { isDesktopApp } from '@/lib/platform';
 import { useAuthStore } from '@/stores/auth';
 
 /**
@@ -37,6 +38,12 @@ function LandingRoute() {
   const navigate = useNavigate();
 
   useEffect(() => {
+    // Desktop shell: skip the marketing landing entirely — straight to login
+    // (LoginPage forwards a restored session to /app).
+    if (isDesktopApp()) {
+      navigate('/login', { replace: true });
+      return;
+    }
     // The marketing site lives on the apex domain; the app subdomain goes
     // straight to login (LoginPage forwards signed-in users to /app).
     if (window.location.hostname.startsWith('app.')) {

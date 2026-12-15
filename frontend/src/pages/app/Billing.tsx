@@ -10,6 +10,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -413,10 +414,43 @@ export function BillingPage() {
                   <span className="text-xs text-muted-foreground">Virtual account {transaction.vaBank?.toUpperCase() ?? ''} · kedaluwarsa {formatDateTime(transaction.expiresAt)}</span>
                 </div>
               )}
+              {transaction.billKey && (
+                <div className="mt-4 space-y-2 rounded-2xl border border-border bg-background/40 p-4">
+                  <p className="font-display text-sm font-bold">Mandiri Bill Payment</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-muted-foreground">Kode Biller</span>
+                    <code className="rounded-lg bg-black/40 px-3 py-1.5 font-mono text-base font-bold tabular-nums tracking-wider">{transaction.billerCode ?? '70012'}</code>
+                    <Button variant="outline" size="sm" onClick={() => void copyText(transaction.billerCode ?? '70012', 'Kode biller')}>
+                      <Copy /> Salin
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-muted-foreground">Bill Key</span>
+                    <code className="rounded-lg bg-black/40 px-3 py-1.5 font-mono text-base font-bold tabular-nums tracking-wider">{transaction.billKey}</code>
+                    <Button variant="outline" size="sm" onClick={() => void copyText(transaction.billKey!, 'Bill key')}>
+                      <Copy /> Salin
+                    </Button>
+                  </div>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    Bayar via Mandiri ATM / m-banking (Livin&apos;): pilih menu Bayar → Lainnya → Mandiri Bill Payment, masukkan kode biller lalu bill key di atas. Kedaluwarsa {formatDateTime(transaction.expiresAt)}.
+                  </p>
+                </div>
+              )}
               {transaction.qrString && (
-                <p className="mt-4 break-all rounded-lg bg-black/40 p-3 font-mono text-xs text-muted-foreground">
-                  QRIS string: <span className="text-foreground">{transaction.qrString.slice(0, 120)}{transaction.qrString.length > 120 ? '…' : ''}</span>
-                </p>
+                <div className="mt-4 rounded-2xl border border-border bg-background/40 p-4">
+                  <div className="mx-auto w-full max-w-[280px] rounded-xl bg-white p-3">
+                    <QRCodeSVG
+                      value={transaction.qrString}
+                      className="aspect-square h-auto w-full"
+                      fgColor="#000000"
+                      bgColor="#FFFFFF"
+                      level="M"
+                    />
+                  </div>
+                  <p className="mt-2.5 text-center text-xs text-muted-foreground">
+                    Pindai dengan GoPay atau aplikasi m-banking/e-wallet berlogo QRIS · kedaluwarsa {formatDateTime(transaction.expiresAt)}
+                  </p>
+                </div>
               )}
               {transaction.deeplink && (
                 <Button asChild className="mt-4" variant="secondary">

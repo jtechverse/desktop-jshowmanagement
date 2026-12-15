@@ -217,6 +217,8 @@ export interface PaymentTransaction {
   discountAmountIdr: number;
   vaNumber: string | null;
   vaBank: string | null;
+  billKey: string | null;
+  billerCode: string | null;
   paymentCode: string | null;
   deeplink: string | null;
   qrString: string | null;
