@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Ban,
   Check,
   FileBarChart2,
   Loader2,
@@ -50,6 +51,7 @@ export function ShowtimePage() {
   const [nowClient, setNowClient] = useState(() => Date.now());
   const [busy, setBusy] = useState<string | null>(null);
   const [stopOpen, setStopOpen] = useState(false);
+  const [presDisableOpen, setPresDisableOpen] = useState(false);
   const [cueOpen, setCueOpen] = useState(false);
   const [cueText, setCueText] = useState('');
   const [outputOpen, setOutputOpen] = useState(false);
@@ -299,6 +301,29 @@ export function ShowtimePage() {
   };
   const doReady = () => void act('ready', 'segment:ready').then((ok) => ok && toast.success('Tanda siap terkirim ke controller'));
 
+  // Owner-only: kill a live presentation started from a desktop (the
+  // backend rejects anyone who is not the rundown owner on this route).
+  const doDisablePresentation = async () => {
+    const pres = presCurrent?.presentation;
+    if (!pres) return;
+    setBusy('pres-disable');
+    try {
+      await api.post(`/rundowns/${rundownId}/presentations/${pres.id}/owner-disable`);
+      if (presFrameUrlRef.current) {
+        URL.revokeObjectURL(presFrameUrlRef.current);
+        presFrameUrlRef.current = null;
+      }
+      setPresFrameUrl(null);
+      setPresCurrent((prev) => (prev ? { ...prev, presentation: null, hasFrame: false } : prev));
+      toast.success('Sesi presentasi dinonaktifkan');
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Gagal menonaktifkan sesi presentasi.'));
+    } finally {
+      setBusy(null);
+      setPresDisableOpen(false);
+    }
+  };
+
   const createOutput = async () => {
     setCreatingOutput(true);
     try {
@@ -491,6 +516,18 @@ export function ShowtimePage() {
                     Menunggu frame slide dari aplikasi desktop…
                   </p>
                 )}
+                {role === 'owner' && (
+                  <div className="mt-3 flex justify-end">
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      disabled={busy === 'pres-disable'}
+                      onClick={() => setPresDisableOpen(true)}
+                    >
+                      <Ban /> Nonaktifkan sesi presentasi
+                    </Button>
+                  </div>
+                )}
               </CardContent>
             </Card>
           )}
@@ -586,6 +623,17 @@ export function ShowtimePage() {
           </CardContent>
         </Card>
       </div>
+
+      <ConfirmDialog
+        open={presDisableOpen}
+        onOpenChange={setPresDisableOpen}
+        title="Nonaktifkan sesi presentasi?"
+        description="Sesi presentasi yang sedang tayang dari desktop akan dihentikan sekarang: frame dihapus dan semua stage monitor berhenti menayangkan slide. Tindakan ini hanya bisa dilakukan owner rundown."
+        confirmLabel="Nonaktifkan sesi"
+        destructive
+        loading={busy === 'pres-disable'}
+        onConfirm={() => void doDisablePresentation()}
+      />
 
       <ConfirmDialog
         open={stopOpen}
