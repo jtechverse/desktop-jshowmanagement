@@ -117,6 +117,7 @@ jobs:
         env:
           VITE_API_URL: ${{ env.DESKTOP_API_URL }}
           VITE_SOCKET_URL: ${{ env.DESKTOP_SOCKET_URL }}
+          VITE_STAGE_MONITOR_URL: ${{ vars.STAGE_MONITOR_URL || 'https://stage-monitor.jshow.my.id' }}
         run: |
           npm ci
           npm run build
@@ -137,6 +138,7 @@ jobs:
         env:
           VITE_API_URL: ${{ env.DESKTOP_API_URL }}
           VITE_SOCKET_URL: ${{ env.DESKTOP_SOCKET_URL }}
+          VITE_STAGE_MONITOR_URL: ${{ vars.STAGE_MONITOR_URL || 'https://stage-monitor.jshow.my.id' }}
         run: |
           rm -f build/windows/icon.ico
           wails build -ldflags "-X main.Version=${VERSION}"

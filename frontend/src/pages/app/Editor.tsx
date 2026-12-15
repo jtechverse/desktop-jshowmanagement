@@ -36,6 +36,7 @@ import { FieldError, Skeleton, Spinner } from '@/components/ui/feedback';
 import { Input, Label, Textarea } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { api, API_BASE_URL, apiErrorMessage } from '@/lib/api';
+import { stageMonitorUrl } from '@/lib/monitor';
 import { useAuthStore } from '@/stores/auth';
 import type {
   CrewMember,
@@ -72,11 +73,8 @@ const EMPTY_FORM: SegmentForm = {
   prompterText: '',
 };
 
-/** Absolute stage-monitor URL for copying/opening (web origin, or API origin inside the desktop shell). */
-function monitorUrl(urlPath: string): string {
-  const base = API_BASE_URL.startsWith('http') ? new URL(API_BASE_URL).origin : window.location.origin;
-  return `${base}${urlPath}`;
-}
+/** Absolute stage-monitor URL for copying/opening (stage-monitor subdomain in production). */
+const monitorUrl = stageMonitorUrl;
 
 function parseCsvDuration(raw: string): number | null {
   const v = raw.trim();

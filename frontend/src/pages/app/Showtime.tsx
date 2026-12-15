@@ -29,6 +29,7 @@ import {
 import { Skeleton, Spinner } from '@/components/ui/feedback';
 import { Input, Label, Textarea } from '@/components/ui/input';
 import { api, API_BASE_URL, apiErrorCode, apiErrorMessage } from '@/lib/api';
+import { stageMonitorUrl } from '@/lib/monitor';
 import { getAccessToken } from '@/lib/token';
 import { isDesktopApp } from '@/lib/platform';
 import { getResolumeStatusSafe, pushShowSync } from '@/lib/resolume';
@@ -302,8 +303,7 @@ export function ShowtimePage() {
     setCreatingOutput(true);
     try {
       const res = await api.post<{ urlPath: string }>(`/rundowns/${rundownId}/outputs`, {});
-      const base = API_BASE_URL.startsWith('http') ? new URL(API_BASE_URL).origin : window.location.origin;
-      setOutputUrl(`${base}${res.data.urlPath}`);
+      setOutputUrl(stageMonitorUrl(res.data.urlPath));
     } catch (err) {
       toast.error(apiErrorMessage(err, 'Gagal membuat link monitor.'));
     } finally {
