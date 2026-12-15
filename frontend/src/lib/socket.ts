@@ -46,7 +46,7 @@ export interface Ack<T = any> {
   params?: Record<string, unknown>;
 }
 
-export function emitAck<T = any>(event: string, payload: unknown, timeoutMs = 8_000): Promise<Ack<T>> {
+export function emitAck<T = any>(event: string, payload: unknown, timeoutMs = 20_000): Promise<Ack<T>> {
   const s = connectSocket();
   return new Promise((resolve) => {
     const timer = setTimeout(

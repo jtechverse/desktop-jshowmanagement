@@ -4,6 +4,7 @@ export interface User {
   username: string | null;
   email: string;
   emailVerified: boolean;
+  isAdmin?: boolean;
   createdAt: string | null;
 }
 

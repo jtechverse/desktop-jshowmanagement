@@ -31,6 +31,7 @@ import { Skeleton, Spinner } from '@/components/ui/feedback';
 import { Input, Label, Textarea } from '@/components/ui/input';
 import { api, API_BASE_URL, apiErrorCode, apiErrorMessage } from '@/lib/api';
 import { stageMonitorUrl } from '@/lib/monitor';
+import { useAuthStore } from '@/stores/auth';
 import { getAccessToken } from '@/lib/token';
 import { isDesktopApp } from '@/lib/platform';
 import { getResolumeStatusSafe, pushShowSync } from '@/lib/resolume';
@@ -261,6 +262,7 @@ export function ShowtimePage() {
   const role = detail?.myRole;
   const canControl = role === 'owner' || role === 'manager';
   const isCrew = role === 'crew';
+  const isPlatformAdmin = Boolean(useAuthStore((s) => s.user?.isAdmin));
 
   const startShow = async () => {
     setBusy('start');
@@ -295,9 +297,32 @@ export function ShowtimePage() {
   const doHoldResume = () =>
     snapshot && void act('hold', snapshot.isPaused ? 'segment:resume' : 'segment:hold');
   const doStop = async () => {
-    const ok = await act('stop', 'run:stop');
-    setStopOpen(false);
-    if (ok) navigate(`/app/rundowns/${rundownId}/report`);
+    // REST first: a plain request/response with a 30s budget and real error
+    // bodies. The socket ack path timed out at 8s often enough ("Tidak ada
+    // balasan dari server") even though the stop later landed server-side.
+    // Stop is idempotent on the backend, so a retry after a timeout is safe.
+    setBusy('stop');
+    try {
+      const res = await api.post<SessionSnapshot>(`/rundowns/${rundownId}/session/stop`);
+      applySnapshot(res.data);
+      setStopOpen(false);
+      navigate(`/app/rundowns/${rundownId}/report`);
+      return;
+    } catch (err) {
+      try {
+        const ack = await emitAck('run:stop', {}, 20_000);
+        if (ack.ok) {
+          setStopOpen(false);
+          navigate(`/app/rundowns/${rundownId}/report`);
+          return;
+        }
+      } catch {
+        // fall through to the REST error below
+      }
+      toast.error(apiErrorMessage(err, 'Gagal mengakhiri show. Coba lagi ya.'));
+    } finally {
+      setBusy(null);
+    }
   };
   const doReady = () => void act('ready', 'segment:ready').then((ok) => ok && toast.success('Tanda siap terkirim ke controller'));
 
@@ -558,6 +583,10 @@ export function ShowtimePage() {
           ) : isCrew && snapshot.status === 'running' ? (
             <Button size="lg" variant="secondary" disabled={busy !== null} onClick={doReady}>
               {busy === 'ready' ? <Spinner /> : <Check />} Saya siap untuk segmen ini
+            </Button>
+          ) : isPlatformAdmin && snapshot.status === 'running' ? (
+            <Button variant="destructive" size="lg" disabled={busy !== null} onClick={() => setStopOpen(true)}>
+              <Square /> Akhiri sesi (admin)
             </Button>
           ) : snapshot.status === 'running' ? (
             <p className="rounded-xl border border-border bg-surface px-4 py-3 text-center text-sm text-muted-foreground">

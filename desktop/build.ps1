@@ -17,8 +17,13 @@ node ./copy-dist.mjs
 if ($LASTEXITCODE -ne 0) { throw "copy-dist failed" }
 
 Write-Host 'Building desktop app (Go + Wails)...'
-# Wails does not regenerate windows/icon.ico when build/appicon.png changes;
-# remove the stale generated icon so the current appicon is always embedded.
+# Icon assets are canonical tracked files at the desktop root (build/ is
+# gitignored, so CI checkouts have neither appicon.png nor icon.ico and
+# Wails would fall back to a default/no icon). Always stage OUR icon into
+# the Wails build locations before building.
+New-Item -ItemType Directory -Force ./build/windows | Out-Null
+Copy-Item ./icon.ico ./build/windows/icon.ico -Force
+Copy-Item ./appicon.png ./build/appicon.png -Force
 Remove-Item ./build/windows/icon.ico -ErrorAction SilentlyContinue
 # NOTE: plain `go build` is refused by Wails at runtime (build-tags guard).
 # Always build through the Wails CLI, which embeds the WebView2 loader.

@@ -140,7 +140,12 @@ jobs:
           VITE_SOCKET_URL: ${{ env.DESKTOP_SOCKET_URL }}
           VITE_STAGE_MONITOR_URL: ${{ vars.STAGE_MONITOR_URL || 'https://stage-monitor.jshow.my.id' }}
         run: |
-          rm -f build/windows/icon.ico
+          # build/ is gitignored — stage the canonical tracked JSHOW icon
+          # assets so the released exe embeds our logo, not a default.
+          mkdir -p build/windows
+          cp icon.ico build/windows/icon.ico
+          cp appicon.png build/appicon.png
+          ls -la build/windows/icon.ico build/appicon.png
           wails build -ldflags "-X main.Version=${VERSION}"
           ls -la build/bin/
 
