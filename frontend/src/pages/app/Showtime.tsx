@@ -1,0 +1,661 @@
+import {
+  ArrowLeft,
+  Check,
+  FileBarChart2,
+  Loader2,
+  MonitorSmartphone,
+  Pause,
+  Play,
+  RotateCcw,
+  ScrollText,
+  SkipForward,
+  Square,
+} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { toast } from 'sonner';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Skeleton, Spinner } from '@/components/ui/feedback';
+import { Input, Label, Textarea } from '@/components/ui/input';
+import { api, API_BASE_URL, apiErrorCode, apiErrorMessage } from '@/lib/api';
+import { getAccessToken } from '@/lib/token';
+import { isDesktopApp } from '@/lib/platform';
+import { getResolumeStatusSafe, pushShowSync } from '@/lib/resolume';
+import { connectSocket, emitAck } from '@/lib/socket';
+import { computeTiming, serverNowMs, showElapsedSec } from '@/lib/time';
+import type { PresentationCurrent, RundownDetail, SessionSnapshot } from '@/lib/types';
+import { cn, formatDuration } from '@/lib/utils';
+
+export function ShowtimePage() {
+  const { id } = useParams();
+  const rundownId = Number(id);
+  const navigate = useNavigate();
+  const [detail, setDetail] = useState<RundownDetail | null>(null);
+  const [snapshot, setSnapshot] = useState<SessionSnapshot | null>(null);
+  const [receivedAt, setReceivedAt] = useState(() => Date.now());
+  const [noSession, setNoSession] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [nowClient, setNowClient] = useState(() => Date.now());
+  const [busy, setBusy] = useState<string | null>(null);
+  const [stopOpen, setStopOpen] = useState(false);
+  const [cueOpen, setCueOpen] = useState(false);
+  const [cueText, setCueText] = useState('');
+  const [outputOpen, setOutputOpen] = useState(false);
+  const [outputUrl, setOutputUrl] = useState<string | null>(null);
+  const [resolumeStatusText, setResolumeStatusText] = useState<string | null>(null);
+  const [presCurrent, setPresCurrent] = useState<PresentationCurrent | null>(null);
+  const [presFrameUrl, setPresFrameUrl] = useState<string | null>(null);
+  const presSeqRef = useRef(0);
+  const presFrameUrlRef = useRef<string | null>(null);
+  const syncRef = useRef<{ snapshot: SessionSnapshot | null; receivedAt: number }>({ snapshot: null, receivedAt: Date.now() });
+  syncRef.current = { snapshot, receivedAt };
+  const [creatingOutput, setCreatingOutput] = useState(false);
+  const joinedSessionRef = useRef<string | null>(null);
+
+  const applySnapshot = useCallback((s: SessionSnapshot) => {
+    setSnapshot(s);
+    setReceivedAt(Date.now());
+    setNoSession(false);
+  }, []);
+
+  const loadSession = useCallback(async () => {
+    try {
+      const res = await api.get<SessionSnapshot>(`/rundowns/${rundownId}/session`);
+      applySnapshot(res.data);
+      return res.data;
+    } catch (err) {
+      if (apiErrorCode(err) === 'NO_SESSION') {
+        setNoSession(true);
+        setSnapshot(null);
+      }
+      return null;
+    }
+  }, [rundownId, applySnapshot]);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const d = await api.get<RundownDetail>(`/rundowns/${rundownId}`);
+        if (alive) setDetail(d.data);
+      } catch (err) {
+        if (alive) toast.error(apiErrorMessage(err, 'Gagal memuat rundown.'));
+      }
+      await loadSession();
+      if (alive) setLoading(false);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [rundownId, loadSession]);
+
+  // Tick for countdown rendering.
+  useEffect(() => {
+    const t = setInterval(() => setNowClient(Date.now()), 250);
+    return () => clearInterval(t);
+  }, []);
+
+  // Socket: join the running session and follow broadcasts.
+  useEffect(() => {
+    if (!snapshot || snapshot.status !== 'running') return;
+    const socket = connectSocket();
+    const sessionId = snapshot.id;
+    const join = () => {
+      // Re-join after every (re)connect: server-side rooms are per-connection.
+      const joinKey = `${sessionId}:${socket.id ?? ''}`;
+      if (joinedSessionRef.current === joinKey) return;
+      void emitAck('session:join', { sessionId }).then((ack) => {
+        if (ack.ok && ack.data) {
+          joinedSessionRef.current = `${sessionId}:${socket.id ?? ''}`;
+          applySnapshot(ack.data as SessionSnapshot);
+        }
+      });
+    };
+    const onSnapshot = (s: SessionSnapshot) => {
+      if (s.id === sessionId) applySnapshot(s);
+    };
+    const onFinished = (s: SessionSnapshot) => {
+      if (s.id !== sessionId) return;
+      applySnapshot(s);
+      toast.success('Show selesai');
+    };
+    socket.on('connect', join);
+    socket.on('session:update', onSnapshot);
+    socket.on('segment:start', onSnapshot);
+    socket.on('session:finished', onFinished);
+    socket.on('session:cancelled', onFinished);
+    if (socket.connected) join();
+    return () => {
+      socket.off('connect', join);
+      socket.off('session:update', onSnapshot);
+      socket.off('segment:start', onSnapshot);
+      socket.off('session:finished', onFinished);
+      socket.off('session:cancelled', onFinished);
+    };
+    // Re-join only when the target session changes, not on every snapshot.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snapshot?.id, snapshot?.status, applySnapshot]);
+
+  // Desktop-only: stream the show-elapsed timeline position to the Go
+  // Resolume scheduler (1s heartbeat + immediate stop signal on unmount),
+  // and surface the last fired clip in the header.
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    const push = () => {
+      const { snapshot: s, receivedAt: ra } = syncRef.current;
+      if (!s) return;
+      pushShowSync({
+        sessionId: s.id,
+        positionSec: showElapsedSec(s, serverNowMs(s, ra, Date.now())),
+        running: s.status === 'running',
+        paused: s.isPaused,
+        rundownId: s.rundownId,
+        segmentId: s.segment?.id ?? 0,
+        apiBase: API_BASE_URL,
+        accessToken: getAccessToken() ?? '',
+      });
+    };
+    push();
+    const heartbeat = setInterval(push, 1_000);
+    const poll = setInterval(() => {
+      void getResolumeStatusSafe().then((st) => {
+        if (st?.lastFired) {
+          setResolumeStatusText(
+            `Resolume: ${st.lastFired.name || st.lastFired.address} @${st.lastFired.timecodeSec.toFixed(1)}s`,
+          );
+        }
+      });
+    }, 2_000);
+    return () => {
+      clearInterval(heartbeat);
+      clearInterval(poll);
+      pushShowSync({
+        sessionId: syncRef.current.snapshot?.id ?? 0,
+        positionSec: 0,
+        running: false,
+        paused: false,
+      });
+    };
+  }, []);
+
+  // Push immediately on segment change so segment-start Resolume markers
+  // fire without waiting for the next 1s heartbeat.
+  useEffect(() => {
+    if (!isDesktopApp() || !snapshot) return;
+    pushShowSync({
+      sessionId: snapshot.id,
+      positionSec: showElapsedSec(snapshot, serverNowMs(snapshot, receivedAt, Date.now())),
+      running: snapshot.status === 'running',
+      paused: snapshot.isPaused,
+      rundownId: snapshot.rundownId,
+      segmentId: snapshot.segment?.id ?? 0,
+      apiBase: API_BASE_URL,
+      accessToken: getAccessToken() ?? '',
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snapshot?.segment?.id, snapshot?.status, snapshot?.isPaused]);
+
+  // Live presentation preview (browser-viewable slide frame for this rundown).
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      try {
+        const res = await api.get<PresentationCurrent>(`/rundowns/${rundownId}/presentations/current`);
+        if (!alive) return;
+        setPresCurrent(res.data);
+        if (!res.data.presentation || !res.data.hasFrame) {
+          if (presFrameUrlRef.current) {
+            URL.revokeObjectURL(presFrameUrlRef.current);
+            presFrameUrlRef.current = null;
+          }
+          setPresFrameUrl(null);
+          return;
+        }
+        if (res.data.frameSeq !== presSeqRef.current) {
+          presSeqRef.current = res.data.frameSeq;
+          const blobRes = await api.get<Blob>(`/rundowns/${rundownId}/presentations/current/frame`, {
+            responseType: 'blob',
+          });
+          if (!alive) return;
+          const url = URL.createObjectURL(blobRes.data);
+          if (presFrameUrlRef.current) URL.revokeObjectURL(presFrameUrlRef.current);
+          presFrameUrlRef.current = url;
+          setPresFrameUrl(url);
+        }
+      } catch {
+        // Best-effort preview; stage monitors use the socket path.
+      }
+    };
+    void poll();
+    const t = setInterval(() => void poll(), 5_000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+      if (presFrameUrlRef.current) URL.revokeObjectURL(presFrameUrlRef.current);
+    };
+  }, [rundownId]);
+
+  if (loading) {
+    return (
+      <div className="space-y-4">
+        <Skeleton className="h-10 w-64" />
+        <Skeleton className="h-72 w-full" />
+      </div>
+    );
+  }
+
+  const role = detail?.myRole;
+  const canControl = role === 'owner' || role === 'manager';
+  const isCrew = role === 'crew';
+
+  const startShow = async () => {
+    setBusy('start');
+    try {
+      const res = await api.post<SessionSnapshot>(`/rundowns/${rundownId}/run/start`);
+      applySnapshot(res.data);
+      toast.success('Show dimulai');
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Gagal memulai show.'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const act = async (label: string, event: string, payload: unknown = {}) => {
+    setBusy(label);
+    const ack = await emitAck(event, payload);
+    setBusy(null);
+    if (!ack.ok) {
+      toast.error(ack.error ?? ack.code ?? 'Aksi gagal');
+      if (ack.code === 'SEGMENT_INDEX_MISMATCH') void loadSession();
+      return false;
+    }
+    if (ack.data && typeof ack.data === 'object' && 'currentSegmentIndex' in (ack.data as object)) {
+      applySnapshot(ack.data as SessionSnapshot);
+    }
+    return true;
+  };
+
+  const doNext = () => snapshot && void act('next', 'segment:next', { expectedSegmentIndex: snapshot.currentSegmentIndex });
+  const doBack = () => snapshot && void act('back', 'segment:back', { expectedSegmentIndex: snapshot.currentSegmentIndex });
+  const doHoldResume = () =>
+    snapshot && void act('hold', snapshot.isPaused ? 'segment:resume' : 'segment:hold');
+  const doStop = async () => {
+    const ok = await act('stop', 'run:stop');
+    setStopOpen(false);
+    if (ok) navigate(`/app/rundowns/${rundownId}/report`);
+  };
+  const doReady = () => void act('ready', 'segment:ready').then((ok) => ok && toast.success('Tanda siap terkirim ke controller'));
+
+  const createOutput = async () => {
+    setCreatingOutput(true);
+    try {
+      const res = await api.post<{ urlPath: string }>(`/rundowns/${rundownId}/outputs`, {});
+      const base = API_BASE_URL.startsWith('http') ? new URL(API_BASE_URL).origin : window.location.origin;
+      setOutputUrl(`${base}${res.data.urlPath}`);
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Gagal membuat link monitor.'));
+    } finally {
+      setCreatingOutput(false);
+    }
+  };
+
+  const saveCue = async () => {
+    setBusy('cue');
+    try {
+      await api.patch(`/rundowns/${rundownId}/segments/current/text`, { prompterText: cueText });
+      toast.success('Teks prompter diperbarui live');
+      setCueOpen(false);
+      void loadSession();
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Gagal menyimpan teks prompter.'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (noSession || !snapshot) {
+    return (
+      <div className="space-y-5">
+        <BackLink id={rundownId} />
+        <Card className="border-dashed">
+          <CardContent className="flex flex-col items-center py-14 text-center">
+            <span className="inline-flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/15 text-primary">
+              <Play className="h-7 w-7" />
+            </span>
+            <h1 className="mt-4 font-display text-xl font-bold">Show belum dimulai</h1>
+            <p className="mt-1.5 max-w-sm text-sm text-muted-foreground">
+              {detail?.title ? `Rundown “${detail.title}” belum punya sesi.` : 'Rundown ini belum punya sesi.'} Mulai dari editor setelah segmennya lengkap.
+            </p>
+            <div className="mt-5 flex gap-2">
+              <Button asChild variant="outline">
+                <Link to={`/app/rundowns/${rundownId}/editor`}>Ke editor</Link>
+              </Button>
+              {canControl && (
+                <Button onClick={() => void startShow()} disabled={busy === 'start'}>
+                  {busy === 'start' && <Spinner />} Mulai show
+                </Button>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  const timing = computeTiming(snapshot, serverNowMs(snapshot, receivedAt, nowClient));
+  const seg = snapshot.segment;
+  const progress = seg ? Math.min(100, Math.max(0, (timing.elapsedSec / seg.durationSec) * 100)) : 0;
+  const overtime = timing.remainingSec < 0;
+  const warn = !snapshot.isPaused && timing.remainingSec <= snapshot.warningThresholdSec && snapshot.status === 'running';
+  const finished = snapshot.status !== 'running';
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center gap-3">
+        <BackLink id={rundownId} />
+        <div className="min-w-0 flex-1">
+          <h1 className="truncate font-display text-xl font-bold sm:text-2xl">{detail?.title ?? 'Showtime'}</h1>
+          <p className="text-sm text-muted-foreground">
+            Segmen {Math.min(snapshot.currentSegmentIndex + 1, snapshot.segments.length)} dari {snapshot.segments.length} · peran kamu {role}
+          </p>
+        </div>
+        {snapshot.status === 'running' ? (
+          <Badge variant="live" className="animate-pulse">
+            LIVE
+          </Badge>
+        ) : (
+          <Badge variant={snapshot.status === 'finished' ? 'success' : 'destructive'}>
+            {snapshot.status === 'finished' ? 'Selesai' : 'Dibatalkan'}
+          </Badge>
+        )}
+        {resolumeStatusText && (
+          <Badge variant="outline" className="font-mono text-[11px]">
+            {resolumeStatusText}
+          </Badge>
+        )}
+        <Button asChild variant="outline" size="sm">
+          <Link to={`/app/rundowns/${rundownId}/prompter`}>
+            <ScrollText /> Prompter
+          </Link>
+        </Button>
+        {canControl && (
+          <Button variant="outline" size="sm" onClick={() => { setOutputOpen(true); setOutputUrl(null); }}>
+            <MonitorSmartphone /> Stage monitor
+          </Button>
+        )}
+      </div>
+
+      {finished && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-success/40 bg-success/10 px-4 py-3" role="status">
+          <p className="text-sm font-medium">Show sudah {snapshot.status === 'finished' ? 'selesai' : 'dibatalkan'}. Laporan finalnya siap.</p>
+          <div className="flex gap-2">
+            <Button asChild size="sm">
+              <Link to={`/app/rundowns/${rundownId}/report`}>
+                <FileBarChart2 /> Lihat laporan
+              </Link>
+            </Button>
+            {canControl && (
+              <Button size="sm" variant="secondary" onClick={() => void startShow()} disabled={busy === 'start'}>
+                {busy === 'start' && <Spinner />} Mulai show baru
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {snapshot.isPaused && snapshot.status === 'running' && (
+        <div className="rounded-2xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm" role="status">
+          <b>Show ditahan (HOLD).</b> Timer berhenti — total jeda segmen ini {formatDuration(timing.holdElapsedSec)}.
+        </div>
+      )}
+
+      <div className="grid items-start gap-4 xl:grid-cols-[1fr_340px]">
+        <div className="space-y-4">
+          <Card className={cn('overflow-hidden', warn && 'border-warning/60')}>
+            <CardContent className="pt-6">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Segmen sekarang</p>
+                  <h2 className="mt-1 font-display text-3xl font-bold leading-tight sm:text-4xl">{seg?.title ?? '—'}</h2>
+                  {seg?.category && <Badge variant="secondary" className="mt-2">{seg.category}</Badge>}
+                </div>
+                <div className="text-right">
+                  <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
+                    {snapshot.isPaused ? 'Ditahan' : overtime ? 'Overtime' : 'Sisa waktu'}
+                  </p>
+                  <p
+                    className={cn(
+                      'font-mono text-5xl font-bold tabular-nums sm:text-6xl',
+                      snapshot.isPaused ? 'text-warning' : overtime ? 'text-destructive' : warn ? 'text-warning' : 'text-foreground',
+                    )}
+                    aria-live="off"
+                  >
+                    {formatDuration(Math.abs(timing.remainingSec))}
+                  </p>
+                  <p className="mt-1 font-mono text-sm text-muted-foreground">
+                    dari {formatDuration(seg?.durationSec ?? 0)} · lewat {formatDuration(timing.elapsedSec)}
+                  </p>
+                </div>
+              </div>
+              <div className="mt-5 h-2.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100} aria-label="Progres segmen">
+                <div
+                  className={cn('h-full rounded-full transition-[width] duration-300', snapshot.isPaused ? 'bg-warning' : warn || overtime ? 'bg-destructive' : 'bg-brand-gradient')}
+                  style={{ width: `${progress}%` }}
+                />
+              </div>
+
+              <div className="mt-5 grid gap-3 sm:grid-cols-2">
+                <div className="rounded-xl border border-border bg-background/40 p-3.5">
+                  <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Berikutnya</p>
+                  <p className="mt-1 truncate font-medium">{snapshot.next?.title ?? '— segmen terakhir —'}</p>
+                  {snapshot.next && <p className="text-sm text-muted-foreground">{formatDuration(snapshot.next.durationSec)}</p>}
+                </div>
+                <div className="rounded-xl border border-border bg-background/40 p-3.5">
+                  <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Cue MC sekarang</p>
+                  <p className="mt-1 line-clamp-3 text-sm leading-relaxed text-muted-foreground">
+                    {seg?.prompterText || 'Belum ada teks prompter untuk segmen ini.'}
+                  </p>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
+          {presCurrent?.presentation && (
+            <Card className="overflow-hidden border-primary/40">
+              <CardHeader className="flex-row items-center gap-2 pb-2">
+                <CardTitle className="flex items-center gap-2 text-sm">
+                  <Badge variant="live" className="animate-pulse">PRESENTASI LIVE</Badge>
+                  {presCurrent.presentation.title}
+                </CardTitle>
+                <span className="ml-auto font-mono text-xs tabular-nums text-muted-foreground">
+                  slide {(presCurrent.presentation.currentSlideIndex ?? 0) + 1} / {presCurrent.presentation.slideCount}
+                </span>
+              </CardHeader>
+              <CardContent>
+                {presFrameUrl ? (
+                  <img src={presFrameUrl} alt="Slide presentasi yang sedang tayang" className="max-h-80 w-full rounded-xl border border-border bg-black object-contain" />
+                ) : (
+                  <p className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+                    Menunggu frame slide dari aplikasi desktop…
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Controls */}
+          {canControl && snapshot.status === 'running' ? (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <Button variant="outline" size="lg" disabled={busy !== null || snapshot.currentSegmentIndex === 0} onClick={doBack}>
+                {busy === 'back' ? <Spinner /> : <RotateCcw />} Kembali
+              </Button>
+              <Button
+                size="lg"
+                className={snapshot.isPaused ? 'bg-success text-white hover:brightness-110' : ''}
+                variant={snapshot.isPaused ? 'default' : 'secondary'}
+                disabled={busy !== null}
+                onClick={doHoldResume}
+              >
+                {busy === 'hold' ? <Spinner /> : snapshot.isPaused ? <Play /> : <Pause />}
+                {snapshot.isPaused ? 'Lanjutkan' : 'Tahan'}
+              </Button>
+              <Button size="lg" disabled={busy !== null} onClick={doNext}>
+                {busy === 'next' ? <Spinner /> : <SkipForward />} Segmen berikutnya
+              </Button>
+              <Button variant="destructive" size="lg" disabled={busy !== null} onClick={() => setStopOpen(true)}>
+                <Square /> Akhiri show
+              </Button>
+            </div>
+          ) : isCrew && snapshot.status === 'running' ? (
+            <Button size="lg" variant="secondary" disabled={busy !== null} onClick={doReady}>
+              {busy === 'ready' ? <Spinner /> : <Check />} Saya siap untuk segmen ini
+            </Button>
+          ) : snapshot.status === 'running' ? (
+            <p className="rounded-xl border border-border bg-surface px-4 py-3 text-center text-sm text-muted-foreground">
+              Mode lihat saja — hanya owner/manager yang bisa mengontrol NEXT dan HOLD.
+            </p>
+          ) : null}
+
+          {canControl && snapshot.status === 'running' && (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setCueText(seg?.prompterText ?? '');
+                  setCueOpen(true);
+                }}
+              >
+                <ScrollText /> Ubah teks prompter live
+              </Button>
+            </div>
+          )}
+        </div>
+
+        {/* Rundown schedule */}
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">Susunan rundown</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-1.5">
+            {snapshot.segments.map((s, i) => {
+              const state =
+                snapshot.status === 'finished' || i < snapshot.currentSegmentIndex
+                  ? 'done'
+                  : i === snapshot.currentSegmentIndex && snapshot.status === 'running'
+                    ? 'current'
+                    : 'upcoming';
+              return (
+                <div
+                  key={s.id}
+                  className={cn(
+                    'flex items-center gap-3 rounded-xl border px-3 py-2.5',
+                    state === 'current' && 'border-primary/60 bg-primary/10',
+                    state === 'done' && 'border-transparent text-muted-foreground',
+                    state === 'upcoming' && 'border-border bg-background/40',
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg font-mono text-xs font-bold',
+                      state === 'current' ? 'bg-brand-gradient text-white' : 'bg-surface text-muted-foreground',
+                    )}
+                  >
+                    {state === 'done' ? <Check className="h-3.5 w-3.5" /> : i + 1}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className={cn('block truncate text-sm', state === 'current' && 'font-semibold')}>{s.title}</span>
+                    <span className="block text-xs text-muted-foreground">{formatDuration(s.durationSec)}{s.pic ? ` · ${s.pic}` : ''}</span>
+                  </span>
+                  {state === 'current' && <Badge variant="live">live</Badge>}
+                </div>
+              );
+            })}
+          </CardContent>
+        </Card>
+      </div>
+
+      <ConfirmDialog
+        open={stopOpen}
+        onOpenChange={setStopOpen}
+        title="Akhiri show sekarang?"
+        description="Sesi ditandai selesai dan laporan show dibuat dari waktu aktual tiap segmen. Tindakan ini mengakhiri session live untuk semua layar."
+        confirmLabel="Akhiri & buat laporan"
+        destructive
+        loading={busy === 'stop'}
+        onConfirm={() => void doStop()}
+      />
+
+      <Dialog open={cueOpen} onOpenChange={setCueOpen}>
+        <DialogContent className="max-w-xl">
+          <DialogHeader>
+            <DialogTitle>Ubah teks prompter live</DialogTitle>
+            <DialogDescription>Perubahan langsung tampil di layar prompter MC dan stage monitor.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor="live-cue">Teks prompter segmen aktif</Label>
+            <Textarea id="live-cue" rows={6} value={cueText} onChange={(e) => setCueText(e.target.value)} />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCueOpen(false)}>Batal</Button>
+            <Button onClick={() => void saveCue()} disabled={busy === 'cue'}>
+              {busy === 'cue' && <Spinner />} Simpan live
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={outputOpen} onOpenChange={setOutputOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Stage monitor</DialogTitle>
+            <DialogDescription>Buat link baru untuk TV/laptop panggung. Link hanya tampil sekali — salin sekarang dan kelola sisanya dari tab Stage Monitor di editor.</DialogDescription>
+          </DialogHeader>
+          {outputUrl ? (
+            <div className="flex gap-2">
+              <Input readOnly value={outputUrl} aria-label="Link stage monitor" />
+              <Button variant="secondary" onClick={() => void navigator.clipboard?.writeText(outputUrl).then(() => toast.success('Link disalin'))}>
+                Salin
+              </Button>
+            </div>
+          ) : (
+            <Button onClick={() => void createOutput()} disabled={creatingOutput} className="w-full">
+              {creatingOutput && <Spinner />} Buat link stage monitor baru
+            </Button>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOutputOpen(false)}>Tutup</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function BackLink({ id }: { id: number }) {
+  return (
+    <Link to={`/app/rundowns/${id}/editor`} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground">
+      <ArrowLeft className="h-4 w-4" /> Editor
+    </Link>
+  );
+}
+
+export function ShowtimeLoading() {
+  return (
+    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+      <Loader2 className="h-4 w-4 animate-spin" /> Memuat sesi…
+    </div>
+  );
+}

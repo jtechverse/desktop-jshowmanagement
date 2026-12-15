@@ -1,0 +1,10 @@
+{
+  "$schema": "https://wails.io/schema.json",
+  "name": "JSHOWMANAGEMENT",
+  "outputfilename": "jshowmanagement-desktop",
+  "frontend:dir": ".",
+  "frontend:build": "npm --prefix ../frontend run build && node copy-dist.mjs",
+  "author": {
+    "name": "JSHOWMANAGEMENT"
+  }
+}

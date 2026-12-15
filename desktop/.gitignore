@@ -1,0 +1,6 @@
+frontend/dist/
+frontend/wailsjs/
+wailsjs/
+build/
+*.exe
+WebView2Loader.dll

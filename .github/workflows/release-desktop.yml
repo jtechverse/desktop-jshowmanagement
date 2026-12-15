@@ -1,0 +1,280 @@
+# Rilis desktop otomatis: setiap push ke main yang menyentuh desktop/ atau
+# frontend/ (UI tertanam ikut berubah) akan:
+#   1. Menaikkan versi patch (tag terakhir desktop-vX.Y.Z -> +1 patch).
+#   2. Membuild exe Windows (Wails) dengan versi ter-inject (-ldflags).
+#   3. Membuat GitHub Release (tag desktop-vX.Y.Z) berisi exe + update.json.
+#   4. Mengunggah exe + update.json ke VPS
+#      (/var/www/jshowmanagement/backend/desktop-updates/) — dari sanalah
+#      backend menyajikannya lewat GET /api/desktop/latest dan
+#      GET /api/desktop/download/<file>, yang dikonsumsi auto-updater Go.
+#
+# Yang dibutuhkan (Settings -> Secrets and variables -> Actions):
+#   Variables: DESKTOP_API_URL     default https://api.jshow.my.id/api
+#              DESKTOP_SOCKET_URL  default https://api.jshow.my.id
+#              (keduanya boleh dioverride lewat Variables; localhost selalu
+#              ditolak agar exe rilis tidak pernah membakar alamat dev)
+#   Secrets:   VPS_HOST, VPS_USER, VPS_SSH_KEY, VPS_PORT (opsional, default 22)
+#              — hanya untuk menyalin artifact ke channel auto-update backend;
+#              tanpa secrets ini GitHub Release tetap terbuat, step VPS dilewati.
+# Versioning manual juga bisa: workflow_dispatch dengan input mandatory/notes.
+name: Release Desktop (auto-update)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - 'frontend/**'
+      - '.github/workflows/release-desktop.yml'
+  workflow_dispatch:
+    inputs:
+      mandatory:
+        description: 'Tandai rilis ini sebagai pembaruan wajib (mandatory)'
+        type: boolean
+        default: false
+      notes:
+        description: 'Catatan rilis (kosong = otomatis dari commit)'
+        type: string
+        default: ''
+
+concurrency:
+  group: release-desktop
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  VPS_UPDATE_DIR: /var/www/jshowmanagement/backend/desktop-updates
+  WAILS_VERSION: v2.17.2
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Tentukan versi rilis (tag desktop-v* terakhir, patch +1)
+        shell: bash
+        run: |
+          LATEST="$(git tag -l 'desktop-v*' --sort=-v:refname | head -n1)"
+          if [ -z "$LATEST" ]; then
+            VERSION="0.1.1"
+          else
+            CORE="${LATEST#desktop-v}"
+            IFS='.' read -r MA MI PA <<< "$CORE"
+            VERSION="${MA}.${MI}.$((PA + 1))"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "TAG=desktop-v${VERSION}" >> "$GITHUB_ENV"
+          echo "Versi rilis: $VERSION (tag desktop-v${VERSION})"
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop/go.mod
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Wails CLI
+        shell: bash
+        run: |
+          go install "github.com/wailsapp/wails/v2/cmd/wails@${WAILS_VERSION}"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          wails version || true
+
+      - name: Validasi variabel API produksi
+        shell: bash
+        env:
+          DESKTOP_API_URL: ${{ vars.DESKTOP_API_URL || 'https://api.jshow.my.id/api' }}
+          DESKTOP_SOCKET_URL: ${{ vars.DESKTOP_SOCKET_URL || 'https://api.jshow.my.id' }}
+        run: |
+          case "$DESKTOP_API_URL$DESKTOP_SOCKET_URL" in
+            *localhost*|*127.0.0.1*)
+              echo "::error::DESKTOP_API_URL/DESKTOP_SOCKET_URL menunjuk localhost — tidak boleh untuk rilis produksi."
+              exit 1
+              ;;
+          esac
+          echo "DESKTOP_API_URL=$DESKTOP_API_URL" >> "$GITHUB_ENV"
+          echo "DESKTOP_SOCKET_URL=$DESKTOP_SOCKET_URL" >> "$GITHUB_ENV"
+          echo "API produksi: $DESKTOP_API_URL"
+
+      - name: Test Go desktop
+        shell: bash
+        working-directory: desktop
+        run: go test ./...
+
+      - name: Build frontend + desktop (Wails, versi ter-inject)
+        shell: bash
+        working-directory: desktop
+        env:
+          VITE_API_URL: ${{ env.DESKTOP_API_URL }}
+          VITE_SOCKET_URL: ${{ env.DESKTOP_SOCKET_URL }}
+        run: |
+          rm -f build/windows/icon.ico
+          wails build -ldflags "-X main.Version=${VERSION}"
+          ls -la build/bin/
+
+      - name: Paketkan artifact + update.json
+        shell: bash
+        env:
+          INPUT_MANDATORY: ${{ inputs.mandatory }}
+          INPUT_NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          ARTIFACT="JSHOWMANAGEMENT-Desktop-v${VERSION}-windows-amd64.exe"
+          # Alias nama stabil (tanpa versi) agar tautan unduhan permanen selalu
+          # menunjuk rilis terbaru:
+          #   releases/latest/download/JSHOWMANAGEMENT-Desktop-windows-amd64.exe
+          STABLE_NAME="JSHOWMANAGEMENT-Desktop-windows-amd64.exe"
+          mkdir -p dist-release
+          cp "desktop/build/bin/jshowmanagement-desktop.exe" "dist-release/${ARTIFACT}"
+          cp "dist-release/${ARTIFACT}" "dist-release/${STABLE_NAME}"
+          SHA256="$(sha256sum "dist-release/${ARTIFACT}" | cut -d' ' -f1)"
+          SIZE="$(stat -c%s "dist-release/${ARTIFACT}")"
+          {
+            printf '%s  %s\n' "$SHA256" "$ARTIFACT"
+            printf '%s  %s\n' "$SHA256" "$STABLE_NAME"
+          } > dist-release/SHA256SUMS.txt
+
+          if [ "$INPUT_MANDATORY" = "true" ]; then MANDATORY=true; else MANDATORY=false; fi
+          SHORT_SHA="$(echo "$GITHUB_SHA" | cut -c1-7)"
+          NOTES="${INPUT_NOTES:-Rilis otomatis dari push ke main (commit ${SHORT_SHA}).}"
+          PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${ARTIFACT}"
+
+          ARTIFACT_NAME="$ARTIFACT" ARTIFACT_SHA256="$SHA256" ARTIFACT_SIZE="$SIZE" \
+          REL_VERSION="$VERSION" REL_MANDATORY="$MANDATORY" REL_NOTES="$NOTES" \
+          REL_PUBLISHED_AT="$PUBLISHED_AT" REL_DOWNLOAD_URL="$DOWNLOAD_URL" \
+          node -e '
+            const fs = require("fs");
+            const manifest = {
+              version: process.env.REL_VERSION,
+              channel: "stable",
+              mandatory: process.env.REL_MANDATORY === "true",
+              notes: process.env.REL_NOTES,
+              publishedAt: process.env.REL_PUBLISHED_AT,
+              downloadUrl: process.env.REL_DOWNLOAD_URL,
+              artifact: {
+                name: process.env.ARTIFACT_NAME,
+                sha256: process.env.ARTIFACT_SHA256,
+                size: Number(process.env.ARTIFACT_SIZE),
+              },
+            };
+            fs.writeFileSync("dist-release/update.json", JSON.stringify(manifest, null, 2) + "\n");
+          '
+          echo "ARTIFACT=$ARTIFACT" >> "$GITHUB_ENV"
+          echo "STABLE_NAME=$STABLE_NAME" >> "$GITHUB_ENV"
+          echo "SHA256=$SHA256" >> "$GITHUB_ENV"
+
+          cat > dist-release/RELEASE_NOTES.md <<EOF
+          ## JSHOWMANAGEMENT Desktop v${VERSION}
+
+          ${NOTES}
+
+          ### Unduh
+
+          - Versi ini: ${ARTIFACT}
+          - Selalu versi terbaru: ${STABLE_NAME}
+
+          ### Pemasangan
+
+          1. Unduh file .exe di atas.
+          2. Jalankan. Bila SmartScreen muncul (exe belum code-signing), klik **More info → Run anyway**.
+          3. Aplikasi akan memeriksa pembaruan otomatis setiap dibuka.
+
+          ### Persyaratan
+
+          - Windows 10/11 64-bit dan Microsoft Edge WebView2 Runtime
+          - PowerPoint terinstall untuk pemutaran PPT/PPTX; Chrome/Edge untuk PDF
+
+          ### Integritas
+
+          - SHA256: ${SHA256}
+          - Verifikasi di PowerShell: Get-FileHash .\\${ARTIFACT} -Algorithm SHA256
+
+          Commit: ${GITHUB_SHA}
+          EOF
+
+          cat dist-release/update.json
+          ls -la dist-release/
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="$(echo "$GITHUB_SHA" | cut -c1-7)"
+          NOTES="${INPUT_NOTES:-Rilis otomatis dari push ke main (commit ${SHORT_SHA}).}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG sudah ada — mengunggah ulang artifact (--clobber)."
+            gh release upload "$TAG" dist-release/"$ARTIFACT" dist-release/"$STABLE_NAME" dist-release/update.json dist-release/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" \
+              dist-release/"$ARTIFACT" dist-release/"$STABLE_NAME" dist-release/update.json dist-release/SHA256SUMS.txt \
+              --title "JSHOWMANAGEMENT Desktop v${VERSION}" \
+              --notes-file dist-release/RELEASE_NOTES.md \
+              --target "$GITHUB_SHA"
+          fi
+
+      - name: Deteksi secrets VPS (opsional)
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          if [ -n "$VPS_HOST" ]; then
+            echo "HAVE_VPS_SECRETS=true" >> "$GITHUB_ENV"
+          else
+            echo "HAVE_VPS_SECRETS=false" >> "$GITHUB_ENV"
+            echo "::warning::Secrets VPS_* kosong — unggahan ke channel auto-update VPS dilewati; GitHub Release tetap dibuat."
+          fi
+
+      - name: Setup SSH ke VPS
+        if: ${{ env.HAVE_VPS_SECRETS == 'true' }}
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT || 22 }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -p "$VPS_PORT" -H "$VPS_HOST" >> ~/.ssh/known_hosts
+
+      - name: Unggah update ke VPS (channel auto-update backend)
+        if: ${{ env.HAVE_VPS_SECRETS == 'true' }}
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT || 22 }}
+        run: |
+          set -euo pipefail
+          ssh -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" "mkdir -p '$VPS_UPDATE_DIR'"
+          scp -P "$VPS_PORT" -o BatchMode=yes "dist-release/${ARTIFACT}" "$VPS_USER@$VPS_HOST:${VPS_UPDATE_DIR}/${ARTIFACT}"
+          scp -P "$VPS_PORT" -o BatchMode=yes dist-release/update.json "$VPS_USER@$VPS_HOST:${VPS_UPDATE_DIR}/update.json"
+          ssh -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" "ls -la '$VPS_UPDATE_DIR' && cat '$VPS_UPDATE_DIR/update.json'"
+
+      - name: Ringkasan rilis
+        shell: bash
+        run: |
+          {
+            echo "### JSHOWMANAGEMENT Desktop v${VERSION}"
+            echo ""
+            echo "- Tag: \`${TAG}\`"
+            echo "- Artifact: \`${ARTIFACT}\`"
+            echo "- SHA256: \`${SHA256}\`"
+            echo "- Channel VPS: \`${VPS_UPDATE_DIR}\` (backend menyajikan via /api/desktop/latest)"
+          } >> "$GITHUB_STEP_SUMMARY"

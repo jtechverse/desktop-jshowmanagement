@@ -1,0 +1,156 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Sora:wght@500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap');
+@import "tailwindcss";
+@import "tw-animate-css";
+
+:root {
+  /* Brand */
+  --js-primary: #FF6A00;
+  --js-primary-light: #FFA000;
+  --js-primary-dark: #F04400;
+  --js-amber: #FFC107;
+
+  /* Dark Theme */
+  --js-background: #0F0F10;
+  --js-surface: #1F1F23;
+  --js-border: #303036;
+
+  /* Typography */
+  --js-text-primary: #E5E7EB;
+  --js-text-secondary: #6B7280;
+  --js-text-white: #FFFFFF;
+
+  /* Light Theme */
+  --js-light-background: #FFF7E6;
+  --js-light-surface: #FFFFFF;
+  --js-light-orange: #FFF1E0;
+
+  /* Semantic */
+  --js-success: #10B981;
+  --js-error: #EF4444;
+  --js-warning: #FFC107;
+  --js-info: #3B82F6;
+
+  /* Gradients */
+  --js-gradient-primary:
+    linear-gradient(110deg, #FF6A00, #F04400);
+  --js-gradient-accent:
+    linear-gradient(110deg, #FFC107, #FFA000, #FF6A00);
+  --js-gradient-dark:
+    linear-gradient(110deg, #0F0F10, #1F1F23);
+
+  /* shadcn semantic mapping onto brand tokens */
+  --background: var(--js-background);
+  --foreground: var(--js-text-primary);
+  --card: var(--js-surface);
+  --card-foreground: var(--js-text-primary);
+  --popover: #232329;
+  --popover-foreground: var(--js-text-primary);
+  --primary: var(--js-primary);
+  --primary-foreground: var(--js-text-white);
+  --secondary: var(--js-surface);
+  --secondary-foreground: var(--js-text-primary);
+  --muted: #26262c;
+  --muted-foreground: var(--js-text-secondary);
+  --accent: #2a2a31;
+  --accent-foreground: var(--js-text-primary);
+  --destructive: var(--js-error);
+  --destructive-foreground: var(--js-text-white);
+  --border: var(--js-border);
+  --input: var(--js-border);
+  --ring: var(--js-primary);
+  --success: var(--js-success);
+  --warning: var(--js-warning);
+  --info: var(--js-info);
+  --radius: 0.75rem;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-light: var(--js-primary-light);
+  --color-primary-dark: var(--js-primary-dark);
+  --color-amber-brand: var(--js-amber);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-warning: var(--js-warning);
+  --color-info: var(--info);
+  --color-surface: var(--js-surface);
+  --radius-lg: var(--radius);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 4px);
+}
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Sora", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", monospace;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  html {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    font-feature-settings: "cv11", "ss01";
+  }
+  ::selection {
+    background: var(--js-primary);
+    color: var(--js-text-white);
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #34343c;
+    border-radius: 8px;
+    border: 2px solid var(--js-background);
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@utility bg-brand-gradient {
+  background-image: var(--js-gradient-primary);
+}
+@utility bg-accent-gradient {
+  background-image: var(--js-gradient-accent);
+}
+@utility bg-dark-gradient {
+  background-image: var(--js-gradient-dark);
+}
+@utility text-brand-gradient {
+  background-image: var(--js-gradient-primary);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
