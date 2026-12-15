@@ -286,25 +286,42 @@ export function ShowtimePage() {
     }
   };
 
-  const act = async (label: string, event: string, payload: unknown = {}) => {
+  // Session controls go REST-first (30s budget, real error bodies) with the
+  // socket ack path only as fallback: socket acks repeatedly timed out in
+  // production ("Tidak ada balasan dari server") on hold/next/back even
+  // though the same operations via REST complete in tens of milliseconds.
+  // Server broadcasts still push every state change to all screens.
+  const act = async (label: string, restSegment: string, socketEvent: string, payload: Record<string, unknown> = {}) => {
     setBusy(label);
-    const ack = await emitAck(event, payload);
-    setBusy(null);
-    if (!ack.ok) {
-      toast.error(ack.error ?? ack.code ?? 'Aksi gagal');
-      if (ack.code === 'SEGMENT_INDEX_MISMATCH') void loadSession();
+    try {
+      const res = await api.post<SessionSnapshot>(`/rundowns/${rundownId}/session/${restSegment}`, payload);
+      applySnapshot(res.data);
+      return true;
+    } catch (err) {
+      try {
+        const ack = await emitAck(socketEvent, payload, 20_000);
+        if (ack.ok && ack.data && typeof ack.data === 'object' && 'currentSegmentIndex' in (ack.data as object)) {
+          applySnapshot(ack.data as SessionSnapshot);
+          return true;
+        }
+      } catch {
+        // fall through to the REST error below
+      }
+      if (apiErrorCode(err) === 'SEGMENT_INDEX_MISMATCH') void loadSession();
+      toast.error(apiErrorMessage(err, 'Aksi gagal. Coba lagi ya.'));
       return false;
+    } finally {
+      setBusy(null);
     }
-    if (ack.data && typeof ack.data === 'object' && 'currentSegmentIndex' in (ack.data as object)) {
-      applySnapshot(ack.data as SessionSnapshot);
-    }
-    return true;
   };
 
-  const doNext = () => snapshot && void act('next', 'segment:next', { expectedSegmentIndex: snapshot.currentSegmentIndex });
-  const doBack = () => snapshot && void act('back', 'segment:back', { expectedSegmentIndex: snapshot.currentSegmentIndex });
+  const doNext = () => snapshot && void act('next', 'next', 'segment:next', { expectedSegmentIndex: snapshot.currentSegmentIndex });
+  const doBack = () => snapshot && void act('back', 'back', 'segment:back', { expectedSegmentIndex: snapshot.currentSegmentIndex });
   const doHoldResume = () =>
-    snapshot && void act('hold', snapshot.isPaused ? 'segment:resume' : 'segment:hold');
+    snapshot &&
+    (snapshot.isPaused
+      ? void act('resume', 'resume', 'segment:resume', {})
+      : void act('hold', 'hold', 'segment:hold', {}));
   const doStop = async () => {
     // REST first: a plain request/response with a 30s budget and real error
     // bodies. The socket ack path timed out at 8s often enough ("Tidak ada
@@ -333,7 +350,17 @@ export function ShowtimePage() {
       setBusy(null);
     }
   };
-  const doReady = () => void act('ready', 'segment:ready').then((ok) => ok && toast.success('Tanda siap terkirim ke controller'));
+  const doReady = () =>
+    void (async () => {
+      setBusy('ready');
+      try {
+        const ack = await emitAck('segment:ready', {}, 20_000);
+        if (ack.ok) toast.success('Tanda siap terkirim ke controller');
+        else toast.error(ack.error ?? 'Gagal mengirim tanda siap.');
+      } finally {
+        setBusy(null);
+      }
+    })();
 
   // Owner-only: kill a live presentation started from a desktop (the
   // backend rejects anyone who is not the rundown owner on this route).

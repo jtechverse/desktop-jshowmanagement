@@ -1,6 +1,19 @@
 import { io, type Socket } from 'socket.io-client';
+import { silentRefresh } from './api';
 import { isDesktopApp } from './platform';
 import { getAccessToken } from './token';
+
+/** True when a JWT's `exp` is in the past (unparseable counts as expired). */
+function tokenExpired(token: string): boolean {
+  try {
+    const payload = token.split('.')[1];
+    if (!payload) return true;
+    const json = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
+    return typeof json.exp !== 'number' || json.exp * 1000 <= Date.now();
+  } catch {
+    return true;
+  }
+}
 
 export const SOCKET_URL = import.meta.env.VITE_SOCKET_URL ?? window.location.origin;
 
@@ -21,8 +34,25 @@ export function getSocket(): Socket {
       reconnectionDelay: 800,
       reconnectionDelayMax: 5_000,
       timeout: 10_000,
-      auth: (cb) =>
-        cb({ token: getAccessToken() ?? '', platform: isDesktopApp() ? 'desktop' : 'web' }),
+      // Access tokens live 15 minutes; a reconnect with a stale token lands
+      // as an anonymous socket whose privileged events (session:join, hold,
+      // next...) can never ack — the user-visible "no response" failure.
+      // Refresh first when expired (bounded so auth can never hang).
+      auth: async (cb) => {
+        let token = getAccessToken();
+        if (!token || tokenExpired(token)) {
+          try {
+            const refreshed = await Promise.race([
+              silentRefresh(),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 3_000)),
+            ]);
+            token = refreshed ?? token;
+          } catch {
+            // keep whatever token we had; server will ack UNAUTHORIZED fast
+          }
+        }
+        cb({ token: token ?? '', platform: isDesktopApp() ? 'desktop' : 'web' });
+      },
     });
   }
   return socket;

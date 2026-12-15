@@ -251,13 +251,16 @@ func downloadAndVerify(ctx context.Context, downloadURL, wantSHA256 string, want
 		_ = os.Remove(tmpPath)
 		return "", closeErr
 	}
-	if wantSize > 0 && written != wantSize {
-		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("ukuran file tidak cocok (unduh %d byte, manifest %d byte)", written, wantSize)
-	}
 	gotSHA := hex.EncodeToString(hasher.Sum(nil))
+	// SHA256 is the authority: when it matches, the bytes are exactly the
+	// released artifact even if the manifest's size field disagrees (a
+	// stale/wrong size must never block a verified update). Only when the
+	// hash also fails do we report which check tripped.
 	if !strings.EqualFold(gotSHA, strings.TrimSpace(wantSHA256)) {
 		_ = os.Remove(tmpPath)
+		if wantSize > 0 && written != wantSize {
+			return "", fmt.Errorf("ukuran file tidak cocok (unduh %d byte, manifest %d byte) dan SHA256 tidak cocok — unduhan tidak dipasang", written, wantSize)
+		}
 		return "", fmt.Errorf("verifikasi SHA256 gagal — unduhan tidak dipasang")
 	}
 	if onPercent != nil {

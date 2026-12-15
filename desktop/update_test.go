@@ -139,6 +139,26 @@ func TestDownloadAndVerifyOKAndProgress(t *testing.T) {
 	}
 }
 
+func TestDownloadAndVerifyAcceptsSHAWhenManifestSizeWrong(t *testing.T) {
+	// A wrong size field in the manifest must not block an update whose
+	// bytes hash exactly to the manifest SHA256 (the size-mismatch class
+	// of failure users hit when a seeded file and manifest disagreed).
+	exe := []byte(strings.Repeat("bytes-exe-", 5000))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(exe)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	path, err := downloadAndVerify(context.Background(), srv.URL+"/app.exe", sha256Hex(exe), int64(len(exe))+999, dir, "app.exe", nil)
+	if err != nil {
+		t.Fatalf("SHA match harus diterima meski size manifest salah: %v", err)
+	}
+	if filepath.Base(path) != "app.exe" {
+		t.Fatalf("unexpected path %s", path)
+	}
+}
+
 func TestDownloadAndVerifyRejectsBadHash(t *testing.T) {
 	exe := []byte("isi-asli")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
