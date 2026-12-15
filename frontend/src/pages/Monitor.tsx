@@ -1,4 +1,4 @@
-import { AlertTriangle, MonitorSmartphone } from 'lucide-react';
+import { AlertTriangle, MonitorSmartphone, MousePointerClick } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { BrandMark } from '@/components/Brand';
@@ -25,10 +25,16 @@ const PIP_POSITIONS: Record<PipPosition, string> = {
  *
  * Presentation display modes (set per-output in the web editor):
  *  - rundown:      rundown timeline only (default)
- *  - presentation: current PPT/PDF slide fullscreen + rundown strip below
+ *  - presentation: slide-only full viewport — no logo, clock, or rundown
+ *                  strip; the browser is asked to go fullscreen (click or
+ *                  the F key enters/exits; explicit overlay strips, when
+ *                  enabled for this output, float over the slide bottom)
  *  - pip:          rundown timeline with the slide as a corner overlay
- * Frames are fetched from GET /outputs/:token/presentation-frame whenever
- * a presentation:update socket event announces a new frame sequence.
+ * Frames load via GET /outputs/:token/presentation-frame addressed by
+ * ?seq=&slideIndex=&presentationId= from the presentation:update socket
+ * event: the browser preloads+decodes the exact slide offscreen and only
+ * then swaps it in, so the previous slide stays put until the new one is
+ * ready to paint.
  */
 export function MonitorPage() {
   const { token } = useParams();
@@ -49,6 +55,11 @@ export function MonitorPage() {
   const stoppedRef = useRef(false);
   const modeRef = useRef<MonitorDisplayMode>('rundown');
   const frameUrlRef = useRef<string | null>(null);
+  // Highest frameSeq applied/announced; guards dedupe + out-of-order events.
+  const frameSeqRef = useRef(0);
+  // Generation counter for preloads: only the newest preload may swap in.
+  const frameReqRef = useRef(0);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
     document.body.classList.add('monitor-page');
@@ -71,20 +82,64 @@ export function MonitorPage() {
     modeRef.current = presMode;
   }, [presMode]);
 
-  const fetchFrame = useCallback(
-    async (seq: number) => {
-      if (!token) return;
+  useEffect(() => {
+    const onChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onChange);
+    onChange();
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+
+  const enterBrowserFullscreen = useCallback(async () => {
+    if (document.fullscreenElement) return;
+    try {
+      await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    } catch {
       try {
-        const res = await fetch(`${API_BASE_URL}/outputs/${encodeURIComponent(token)}/presentation-frame?seq=${seq}`);
-        if (!res.ok) return;
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        if (frameUrlRef.current) URL.revokeObjectURL(frameUrlRef.current);
-        frameUrlRef.current = url;
-        setFrameUrl(url);
+        await document.documentElement.requestFullscreen();
       } catch {
-        // Next presentation:update or resync retries.
+        // Browser refused (no user gesture yet) — the click hint stays visible.
       }
+    }
+  }, []);
+
+  /**
+   * Preload a slide frame offscreen and swap it in only once decoded.
+   * Addressed URLs (?seq=&slideIndex=&presentationId=) are immutable-cacheable
+   * on the backend, and the desktop pre-uploads neighboring slides, so most
+   * advances are served from cache/preload instead of a fresh download.
+   * The previous frame stays visible while the new one loads — no flicker,
+   * no blank slide, no serial REST round-trip before the fetch even starts.
+   */
+  const preloadFrame = useCallback(
+    (opts?: { seq?: number; slideIndex?: number; presentationId?: number }) => {
+      if (!token) return;
+      const reqId = ++frameReqRef.current;
+      const params = new URLSearchParams();
+      if (opts?.seq !== undefined) params.set('seq', String(opts.seq));
+      if (opts?.slideIndex !== undefined) params.set('slideIndex', String(opts.slideIndex));
+      if (opts?.presentationId !== undefined) params.set('presentationId', String(opts.presentationId));
+      const qs = params.toString();
+      const url = `${API_BASE_URL}/outputs/${encodeURIComponent(token)}/presentation-frame${qs ? `?${qs}` : ''}`;
+      const attemptLoad = (attempt: number) => {
+        const img = new Image();
+        img.decoding = 'async';
+        img.onload = () => {
+          if (stoppedRef.current || frameReqRef.current !== reqId) return;
+          frameUrlRef.current = url;
+          setFrameUrl(url);
+        };
+        img.onerror = () => {
+          // Keep the previous frame. One delayed retry covers transient
+          // network/tunnel hiccups; the next update or resync retries too.
+          if (attempt === 0 && !stoppedRef.current && frameReqRef.current === reqId) {
+            setTimeout(() => {
+              if (!stoppedRef.current && frameReqRef.current === reqId) attemptLoad(1);
+            }, 700);
+          }
+        };
+        img.src = url;
+      };
+      attemptLoad(0);
     },
     [token],
   );
@@ -99,7 +154,10 @@ export function MonitorPage() {
       setReceivedAt(Date.now());
       setGate('ok');
       const mode = s.displayMode ?? s.presentationMode;
-      if (mode) setPresMode(mode);
+      if (mode) {
+        modeRef.current = mode as MonitorDisplayMode;
+        setPresMode(mode as MonitorDisplayMode);
+      }
       if (s.pipPosition) setPipPosition(s.pipPosition);
       if (s.overlayPrompter !== undefined) setOverlayPrompter(s.overlayPrompter);
       if (s.overlayProdNotes !== undefined) setOverlayProdNotes(s.overlayProdNotes);
@@ -125,8 +183,8 @@ export function MonitorPage() {
       if (ack.ok && ack.data?.state) {
         const st = ack.data.state as OutputState;
         applyState(st);
-        if (st.displayMode === 'presentation' || st.displayMode === 'pip') {
-          void fetchFrame(0);
+        if ((st.displayMode === 'presentation' || st.displayMode === 'pip') && !frameUrlRef.current) {
+          preloadFrame();
         }
         return;
       }
@@ -150,16 +208,71 @@ export function MonitorPage() {
       setGate('revoked');
       stoppedRef.current = true;
     };
-    const onPresentation = (payload: { frameSeq?: number }) => {
-      // Always re-read the output's display mode first: it may have been
-      // switched (rundown -> presentation/PiP) while this monitor was open.
+    const onPresentation = (payload: {
+      frameSeq?: number;
+      slideIndex?: number;
+      presentationId?: number;
+      status?: string;
+    }) => {
+      if (payload?.status === 'ended') {
+        // Presentation finished: drop the slide (rundown view resumes)
+        // instead of leaving the last frame frozen on stage.
+        if (typeof payload.frameSeq === 'number') frameSeqRef.current = payload.frameSeq;
+        frameReqRef.current++;
+        frameUrlRef.current = null;
+        setFrameUrl(null);
+        setPresLive(null);
+        return;
+      }
+      const mode = modeRef.current;
+      if (mode === 'presentation' || mode === 'pip') {
+        // Hot path: preload the exact addressed slide immediately. No REST
+        // round-trip first — that serial detour was a large part of the
+        // perceived slide-change delay on stage.
+        if (typeof payload?.frameSeq === 'number') {
+          if (payload.frameSeq <= frameSeqRef.current && frameUrlRef.current) return;
+          frameSeqRef.current = payload.frameSeq;
+          preloadFrame({ seq: payload.frameSeq, slideIndex: payload.slideIndex, presentationId: payload.presentationId });
+        }
+        return;
+      }
+      // Mode unknown/rundown: it may have been switched (rundown ->
+      // presentation/PiP) while this monitor was open. The backend now also
+      // pushes output:config on switch, so this REST refresh is only a rare
+      // fallback for paths that predate that event.
       void (async () => {
         const st = await refreshRestState();
-        const mode = st?.displayMode ?? st?.presentationMode ?? modeRef.current;
-        if ((mode === 'presentation' || mode === 'pip') && typeof payload?.frameSeq === 'number') {
-          void fetchFrame(payload.frameSeq);
+        const m = st?.displayMode ?? st?.presentationMode ?? modeRef.current;
+        if ((m === 'presentation' || m === 'pip') && typeof payload?.frameSeq === 'number') {
+          if (!(payload.frameSeq <= frameSeqRef.current && frameUrlRef.current)) {
+            frameSeqRef.current = payload.frameSeq;
+            preloadFrame({ seq: payload.frameSeq, slideIndex: payload.slideIndex, presentationId: payload.presentationId });
+          }
+        } else if ((m === 'presentation' || m === 'pip') && !frameUrlRef.current) {
+          preloadFrame();
         }
       })();
+    };
+    const onOutputConfig = (cfg: {
+      displayMode?: string;
+      presentationMode?: string;
+      pipPosition?: PipPosition;
+      overlayPrompter?: boolean;
+      overlayProdNotes?: boolean;
+      overlayTechNotes?: boolean;
+    }) => {
+      const mode = (cfg.displayMode ?? cfg.presentationMode) as MonitorDisplayMode | undefined;
+      if (mode) {
+        modeRef.current = mode;
+        setPresMode(mode);
+      }
+      if (cfg.pipPosition) setPipPosition(cfg.pipPosition);
+      if (cfg.overlayPrompter !== undefined) setOverlayPrompter(cfg.overlayPrompter);
+      if (cfg.overlayProdNotes !== undefined) setOverlayProdNotes(cfg.overlayProdNotes);
+      if (cfg.overlayTechNotes !== undefined) setOverlayTechNotes(cfg.overlayTechNotes);
+      if ((mode === 'presentation' || mode === 'pip') && !frameUrlRef.current) {
+        preloadFrame();
+      }
     };
     const onConnect = () => {
       void join();
@@ -168,14 +281,15 @@ export function MonitorPage() {
     // REST state first: carries this output's presentation display mode.
     void refreshRestState().then((st) => {
       const mode = st?.displayMode ?? st?.presentationMode;
-      if (mode === 'presentation' || mode === 'pip') {
-        void fetchFrame(0);
+      if ((mode === 'presentation' || mode === 'pip') && !frameUrlRef.current) {
+        preloadFrame();
       }
     });
 
     socket.on('connect', onConnect);
     socket.on('output:state', onState);
     socket.on('output:revoked', onRevoked);
+    socket.on('output:config', onOutputConfig);
     socket.on('presentation:update', onPresentation);
     socket.connect();
     if (socket.connected) void join();
@@ -183,8 +297,11 @@ export function MonitorPage() {
     const syncTimer = setInterval(() => {
       if (stoppedRef.current || !socket.connected) return;
       void emitAck('output:sync', {}).then((ack) => {
-        if (ack.ok && ack.data?.state) applyState(ack.data.state as OutputState);
-        else if (ack.code === 'OUTPUT_NOT_FOUND') setGate('invalid');
+        if (ack.ok && ack.data?.state) {
+          applyState(ack.data.state as OutputState);
+          const m = modeRef.current;
+          if ((m === 'presentation' || m === 'pip') && !frameUrlRef.current) preloadFrame();
+        } else if (ack.code === 'OUTPUT_NOT_FOUND') setGate('invalid');
         else if (ack.code === 'OUTPUT_NOT_JOINED') void join();
       });
     }, 20_000);
@@ -196,13 +313,14 @@ export function MonitorPage() {
       socket.off('connect', onConnect);
       socket.off('output:state', onState);
       socket.off('output:revoked', onRevoked);
+      socket.off('output:config', onOutputConfig);
       socket.off('presentation:update', onPresentation);
-      if (frameUrlRef.current) {
-        URL.revokeObjectURL(frameUrlRef.current);
-        frameUrlRef.current = null;
-      }
+      // Frame URLs are direct (cacheable) URLs now, not blob URLs — nothing
+      // to revoke; just invalidate any in-flight preloads.
+      frameReqRef.current++;
+      frameUrlRef.current = null;
     };
-  }, [token, fetchFrame]);
+  }, [token, preloadFrame]);
 
   const session = state?.session ?? null;
   const timing = session ? computeTiming(session, serverNowMs(session, receivedAt, nowClient)) : null;
@@ -220,7 +338,34 @@ export function MonitorPage() {
   const seg = state?.segment ?? null;
   const next = state?.next ?? null;
   const showFullscreenPresentation = presMode === 'presentation' && Boolean(frameUrl);
+  // Slide-only stage view: no logo, no clock, no rundown/next strip — the
+  // browser is asked to go fullscreen so the TV shows nothing but the slide.
+  const purePresentation = presMode === 'presentation' && Boolean(frameUrl) && gate === 'ok';
   const showPip = presMode === 'pip' && Boolean(frameUrl);
+
+  // Ask for browser fullscreen as soon as a pure presentation is on stage.
+  // Browsers without a prior user gesture will refuse; the click handler on
+  // the root element and the "Klik untuk layar penuh" hint cover that case.
+  useEffect(() => {
+    if (purePresentation) void enterBrowserFullscreen();
+  }, [purePresentation, enterBrowserFullscreen]);
+
+  // F toggles browser fullscreen while a pure presentation is showing.
+  useEffect(() => {
+    if (!purePresentation) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'f' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      if (document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => {});
+      } else {
+        void enterBrowserFullscreen();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [purePresentation, enterBrowserFullscreen]);
 
   const sessionSegments = session?.segments ?? [];
   const segFull = seg ? sessionSegments.find((s) => s.id === seg.id) : undefined;
@@ -337,11 +482,23 @@ export function MonitorPage() {
   };
 
   return (
-    <div className={cn('flex min-h-screen flex-col', transparent ? 'bg-transparent' : 'bg-background')}>
-      <header className="flex items-center justify-between px-5 py-4 sm:px-8">
-        <BrandMark className="h-11 w-11" />
-        <span className="font-mono text-sm tabular-nums text-muted-foreground">{formatClock(new Date(nowClient))}</span>
-      </header>
+    <div
+      className={cn(
+        'flex flex-col',
+        purePresentation
+          ? 'h-[100dvh] w-screen overflow-hidden'
+          : 'min-h-screen',
+        purePresentation ? (transparent ? 'bg-transparent' : 'bg-black') : transparent ? 'bg-transparent' : 'bg-background',
+        purePresentation && 'cursor-pointer select-none',
+      )}
+      onPointerDown={purePresentation && !isFullscreen ? () => void enterBrowserFullscreen() : undefined}
+    >
+      {!purePresentation && (
+        <header className="flex items-center justify-between px-5 py-4 sm:px-8">
+          <BrandMark className="h-11 w-11" />
+          <span className="font-mono text-sm tabular-nums text-muted-foreground">{formatClock(new Date(nowClient))}</span>
+        </header>
+      )}
 
       {gate === 'connecting' && (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center" role="status">
@@ -369,7 +526,7 @@ export function MonitorPage() {
       )}
 
       {gate === 'ok' && state && (
-        <main className="relative flex flex-1 flex-col px-5 pb-6 sm:px-8">
+        <main className={cn('relative flex flex-1 flex-col', purePresentation ? 'min-h-0' : 'px-5 pb-6 sm:px-8')}>
           {presMode === 'prompter' ? (
             prompterView
           ) : presMode === 'prod_notes' ? (
@@ -377,26 +534,26 @@ export function MonitorPage() {
           ) : presMode === 'tech_notes' ? (
             notesView('tech')
           ) : showFullscreenPresentation ? (
-            <>
-              <div className="flex flex-1 items-center justify-center overflow-hidden py-2">
-                <img
-                  src={frameUrl!}
-                  alt="Slide presentasi yang sedang tayang"
-                  className="max-h-[calc(100vh-240px)] w-full rounded-xl object-contain"
-                />
-              </div>
-              {overlayStrips}
-              <footer className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-surface/80 px-5 py-3">
-                <span className="truncate text-sm">
-                  <span className="text-muted-foreground">Rundown: </span>
-                  <b>{seg?.title ?? '—'}</b>
-                  {next && <span className="text-muted-foreground"> → {next.title}</span>}
-                </span>
-                <Badge variant={phase === 'hold' ? 'warning' : 'live'} className="uppercase tracking-widest">
-                  {phase === 'hold' ? `Hold +${formatDuration(holdElapsed)}` : `Sisa ${formatDuration(Math.max(0, remaining ?? 0))}`}
-                </Badge>
-              </footer>
-            </>
+            // Pure presentation: the slide fills the whole viewport. No
+            // logo/clock (header hidden above), no rundown/next footer.
+            // Explicitly-enabled overlay strips float over the slide bottom.
+            <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black">
+              <img
+                src={frameUrl!}
+                alt="Slide presentasi yang sedang tayang"
+                className="absolute inset-0 h-full w-full object-contain"
+                draggable={false}
+              />
+              {(overlayPrompter || overlayProdNotes || overlayTechNotes) && (
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 p-3 sm:p-4">{overlayStrips}</div>
+              )}
+              {purePresentation && !isFullscreen && (
+                <div className="pointer-events-none absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/70 px-4 py-2 text-xs font-medium text-white backdrop-blur">
+                  <MousePointerClick className="h-3.5 w-3.5" aria-hidden />
+                  Klik untuk layar penuh
+                </div>
+              )}
+            </div>
           ) : phase === 'idle' ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center" role="status">
               <BrandMark className="h-16 w-16 animate-pulse" />

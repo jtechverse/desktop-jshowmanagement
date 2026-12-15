@@ -11,7 +11,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func writeSolidPNG(t *testing.T, path string, w, h int) {
@@ -33,23 +35,29 @@ func writeSolidPNG(t *testing.T, path string, w, h int) {
 }
 
 func TestStartPresentationPushesFramesToBackend(t *testing.T) {
-	var sawAuth string
-	var sawSlideIndex string
-	var sawFrameMagic []byte
-	frames := 0
+	var sawAuth atomic.Value // string
+	var sawSlideIndex atomic.Value
+	var sawFrameMagic atomic.Value // []byte
+	var actualFrames atomic.Int32
+	var preloads atomic.Int32
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sawAuth = r.Header.Get("Authorization")
+		sawAuth.Store(r.Header.Get("Authorization"))
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/rundowns/7/presentations":
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, `{"id":42}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/rundowns/7/presentations/42/frame":
-			frames++
 			if err := r.ParseMultipartForm(2 << 20); err != nil {
 				t.Errorf("parse multipart: %v", err)
 			}
-			sawSlideIndex = r.FormValue("slideIndex")
+			isPreload := r.FormValue("preload") == "1"
+			if isPreload {
+				preloads.Add(1)
+			} else {
+				actualFrames.Add(1)
+				sawSlideIndex.Store(r.FormValue("slideIndex"))
+			}
 			file, _, err := r.FormFile("frame")
 			if err != nil {
 				t.Errorf("frame file: %v", err)
@@ -57,16 +65,35 @@ func TestStartPresentationPushesFramesToBackend(t *testing.T) {
 				defer file.Close()
 				data, _ := io.ReadAll(file)
 				if len(data) > 2 {
-					sawFrameMagic = data[:2]
+					sawFrameMagic.Store(data[:2])
 				}
 			}
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, `{"ok":true,"frameSeq":1,"slideIndex":0}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/rundowns/7/presentations/42/end":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{}`)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
+
+	// Slide advances are pushed by a background worker now — wait for the
+	// condition instead of assuming a synchronous upload.
+	waitForActual := func(want int32, wantSlide string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if actualFrames.Load() >= want {
+				if got, _ := sawSlideIndex.Load().(string); got == wantSlide {
+					return
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for actual frame slide=%s (frames=%d preloads=%d)", wantSlide, actualFrames.Load(), preloads.Load())
+	}
 
 	dir := t.TempDir()
 	slide1 := filepath.Join(dir, "slide-000.png")
@@ -86,22 +113,56 @@ func TestStartPresentationPushesFramesToBackend(t *testing.T) {
 	if !state.Started || state.BackendID != 42 || state.Current != 0 {
 		t.Fatalf("state=%+v", state)
 	}
-	if sawAuth != "Bearer tok123" {
-		t.Fatalf("auth header=%q", sawAuth)
+	if got, _ := sawAuth.Load().(string); got != "Bearer tok123" {
+		t.Fatalf("auth header=%q", got)
 	}
-	if frames != 1 || sawSlideIndex != "0" {
-		t.Fatalf("frames=%d slideIndex=%q", frames, sawSlideIndex)
-	}
-	if !bytes.Equal(sawFrameMagic, []byte{0xff, 0xd8}) {
-		t.Fatalf("frame is not JPEG magic: %v", sawFrameMagic)
+	waitForActual(1, "0")
+	if magic, _ := sawFrameMagic.Load().([]byte); !bytes.Equal(magic, []byte{0xff, 0xd8}) {
+		t.Fatalf("frame is not JPEG magic: %v", magic)
 	}
 
-	// Advancing pushes the next slide frame with the new index.
+	// Advancing returns immediately with the new index; the background
+	// worker pushes the next slide frame (preload uploads don't count).
 	state, err = app.NextSlide()
 	if err != nil {
 		t.Fatalf("NextSlide: %v", err)
 	}
-	if state.Current != 1 || frames != 2 || sawSlideIndex != "1" {
-		t.Fatalf("after next: state=%+v frames=%d slideIndex=%q", state, frames, sawSlideIndex)
+	if state.Current != 1 {
+		t.Fatalf("after next: state=%+v", state)
+	}
+	waitForActual(2, "1")
+
+	// EndPresentation must not deadlock with the worker running.
+	if err := app.EndPresentation(); err != nil {
+		t.Fatalf("EndPresentation: %v", err)
+	}
+}
+
+func TestFrameBytesCachePerSlide(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.png")
+	b := filepath.Join(dir, "b.png")
+	writeSolidPNG(t, a, 800, 450)
+	writeSolidPNG(t, b, 800, 450)
+
+	m := newPresentationManager()
+	first, err := m.frameBytes(0, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := m.frameBytes(0, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if &first[0] != &second[0] {
+		t.Fatal("second frameBytes call did not hit the cache")
+	}
+	// A different slide index must not collide with the cached entry.
+	other, err := m.frameBytes(1, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(other) == 0 {
+		t.Fatal("empty frame for slide 1")
 	}
 }

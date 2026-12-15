@@ -84,6 +84,21 @@ type presentationManager struct {
 	token     string
 	client    *http.Client
 	fullscreen bool
+
+	// Encoded-image caches, guarded by encodeMu (never held while mu is
+	// acquired — lock order is mu -> encodeMu). Encoding a 1920px slide
+	// takes ~150ms on modest hardware; caching makes repeat pushes and
+	// operator previews effectively free.
+	encodeMu     sync.Mutex
+	frameCache   map[int][]byte
+	previewCache map[int]string
+
+	// Async frame-push pipeline: slide changes enqueue the newest frame
+	// and return immediately; a worker encodes/uploads it in the
+	// background and pre-uploads neighboring slides so the next advance
+	// is already on the server. pushGen/pushCh are guarded by mu.
+	pushGen uint64
+	pushCh  chan pushRequest
 }
 
 func newPresentationManager() *presentationManager {
@@ -92,8 +107,21 @@ func newPresentationManager() *presentationManager {
 		root = os.TempDir()
 	}
 	return &presentationManager{
-		cacheRoot: filepath.Join(root, "JSHOWMANAGEMENT", "presentations"),
-		client:    &http.Client{Timeout: 20 * time.Second},
+		cacheRoot:    filepath.Join(root, "JSHOWMANAGEMENT", "presentations"),
+		frameCache:   map[int][]byte{},
+		previewCache: map[int]string{},
+		client: &http.Client{
+			Timeout: 20 * time.Second,
+			Transport: &http.Transport{
+				Proxy:                 http.ProxyFromEnvironment,
+				MaxIdleConns:          10,
+				MaxIdleConnsPerHost:   4,
+				IdleConnTimeout:       90 * time.Second,
+				ForceAttemptHTTP2:     true,
+				TLSHandshakeTimeout:   10 * time.Second,
+				ExpectContinueTimeout: time.Second,
+			},
+		},
 	}
 }
 
@@ -299,18 +327,26 @@ func (m *presentationManager) doJSON(method, url string, payload any, out any) e
 	return nil
 }
 
-func (m *presentationManager) pushCurrentFrameLocked() error {
-	if m.prep == nil || m.backendID == 0 {
-		return fmt.Errorf("presentasi belum live")
-	}
-	file := m.prep.files[m.current]
-	jpegBytes, err := resizeImageToJPEG(file, 1920, 82)
-	if err != nil {
-		return err
-	}
+// frameTarget is an immutable snapshot of where/how to push a frame, taken
+// under mu so uploads never need to hold the manager lock during network I/O.
+type frameTarget struct {
+	apiBase   string
+	token     string
+	rundownID int
+	backendID int
+}
+
+func (m *presentationManager) targetLocked() frameTarget {
+	return frameTarget{apiBase: m.apiBase, token: m.token, rundownID: m.rundownID, backendID: m.backendID}
+}
+
+func (m *presentationManager) uploadFrame(target frameTarget, slideIndex int, jpegBytes []byte, preload bool) error {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
-	_ = writer.WriteField("slideIndex", fmt.Sprintf("%d", m.current))
+	_ = writer.WriteField("slideIndex", fmt.Sprintf("%d", slideIndex))
+	if preload {
+		_ = writer.WriteField("preload", "1")
+	}
 	part, err := writer.CreateFormFile("frame", "slide.jpg")
 	if err != nil {
 		return err
@@ -322,13 +358,13 @@ func (m *presentationManager) pushCurrentFrameLocked() error {
 		return err
 	}
 
-	url := m.backendURL(fmt.Sprintf("/rundowns/%d/presentations/%d/frame", m.rundownID, m.backendID))
+	url := strings.TrimRight(target.apiBase, "/") + fmt.Sprintf("/rundowns/%d/presentations/%d/frame", target.rundownID, target.backendID)
 	req, err := http.NewRequest(http.MethodPost, url, &body)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
-	req.Header.Set("Authorization", "Bearer "+m.token)
+	req.Header.Set("Authorization", "Bearer "+target.token)
 	resp, err := m.client.Do(req)
 	if err != nil {
 		return err
@@ -339,6 +375,158 @@ func (m *presentationManager) pushCurrentFrameLocked() error {
 		return fmt.Errorf("gagal mengirim frame (%d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 	return nil
+}
+
+// frameBytes returns the cached 1920px JPEG for a slide, encoding it once.
+func (m *presentationManager) frameBytes(index int, file string) ([]byte, error) {
+	m.encodeMu.Lock()
+	defer m.encodeMu.Unlock()
+	if m.frameCache == nil {
+		m.frameCache = map[int][]byte{}
+	}
+	if b, ok := m.frameCache[index]; ok {
+		return b, nil
+	}
+	b, err := resizeImageToJPEG(file, 1920, 82)
+	if err != nil {
+		return nil, err
+	}
+	m.frameCache[index] = b
+	return b, nil
+}
+
+// previewDataURL returns the cached 480px operator-preview data URL.
+func (m *presentationManager) previewDataURL(index int, file string) (string, error) {
+	m.encodeMu.Lock()
+	defer m.encodeMu.Unlock()
+	if m.previewCache == nil {
+		m.previewCache = map[int]string{}
+	}
+	if u, ok := m.previewCache[index]; ok {
+		return u, nil
+	}
+	jpegBytes, err := resizeImageToJPEG(file, 480, 72)
+	if err != nil {
+		return "", err
+	}
+	u := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpegBytes)
+	m.previewCache[index] = u
+	return u, nil
+}
+
+func (m *presentationManager) pushCurrentFrameLocked() error {
+	if m.prep == nil || m.backendID == 0 {
+		return fmt.Errorf("presentasi belum live")
+	}
+	index := m.current
+	jpegBytes, err := m.frameBytes(index, m.prep.files[index])
+	if err != nil {
+		return err
+	}
+	return m.uploadFrame(m.targetLocked(), index, jpegBytes, false)
+}
+
+// pushRequest is one slide change waiting for the push worker.
+type pushRequest struct {
+	gen        uint64
+	slideIndex int
+	file       string
+	backendID  int
+}
+
+// startPushWorkerLocked launches the single background push worker (once).
+func (m *presentationManager) startPushWorkerLocked() {
+	if m.pushCh != nil {
+		return
+	}
+	m.pushCh = make(chan pushRequest, 1)
+	go m.pushWorker(m.pushCh)
+}
+
+// enqueuePushLocked records the current slide for background upload,
+// replacing any not-yet-started request — rapid Next clicks coalesce to
+// the newest slide instead of queueing (and stacking delay) behind each.
+func (m *presentationManager) enqueuePushLocked() {
+	if m.backendID == 0 || m.prep == nil || m.pushCh == nil {
+		return
+	}
+	m.pushGen++
+	req := pushRequest{gen: m.pushGen, slideIndex: m.current, file: m.prep.files[m.current], backendID: m.backendID}
+	select {
+	case m.pushCh <- req:
+	default:
+		select {
+		case <-m.pushCh:
+		default:
+		}
+		select {
+		case m.pushCh <- req:
+		default:
+		}
+	}
+}
+
+func (m *presentationManager) pushWorker(ch <-chan pushRequest) {
+	for req := range ch {
+		// Drain any newer pending requests: only the newest slide matters.
+	drain:
+		for {
+			select {
+			case newer, ok := <-ch:
+				if !ok {
+					break drain
+				}
+				if newer.gen > req.gen {
+					req = newer
+				}
+			default:
+				break drain
+			}
+		}
+		m.pushOne(req)
+	}
+}
+
+func (m *presentationManager) pushOne(req pushRequest) {
+	jpegBytes, err := m.frameBytes(req.slideIndex, req.file)
+	if err != nil {
+		return
+	}
+	m.mu.Lock()
+	if m.backendID != req.backendID || m.prep == nil || req.slideIndex >= len(m.prep.files) {
+		m.mu.Unlock()
+		return
+	}
+	target := m.targetLocked() // fresh token snapshot (access tokens rotate)
+	m.mu.Unlock()
+	if err := m.uploadFrame(target, req.slideIndex, jpegBytes, false); err != nil {
+		return
+	}
+	m.preloadNeighbors(req.slideIndex)
+}
+
+// preloadNeighbors uploads the previous/next slide frames with preload=1 so
+// the backend can serve them instantly when the operator advances. Encoding
+// goes through the shared cache, so this also warms the frame cache.
+func (m *presentationManager) preloadNeighbors(current int) {
+	m.mu.Lock()
+	if m.prep == nil || m.backendID == 0 {
+		m.mu.Unlock()
+		return
+	}
+	target := m.targetLocked()
+	files := m.prep.files
+	m.mu.Unlock()
+	for _, idx := range []int{current + 1, current - 1} {
+		if idx < 0 || idx >= len(files) {
+			continue
+		}
+		b, err := m.frameBytes(idx, files[idx])
+		if err != nil {
+			continue
+		}
+		_ = m.uploadFrame(target, idx, b, true)
+	}
 }
 
 // --- App bindings -------------------------------------------------------------
@@ -359,23 +547,29 @@ func (a *App) PreparePresentation(path string) (PreparedPresentation, error) {
 	}
 	a.presentations.prep = deck
 	a.presentations.current = 0
+	// New deck: encoded bytes keyed by slide index would be stale.
+	a.presentations.encodeMu.Lock()
+	a.presentations.frameCache = map[int][]byte{}
+	a.presentations.previewCache = map[int]string{}
+	a.presentations.encodeMu.Unlock()
 	return a.presentations.preparedSummaryLocked(), nil
 }
 
 func (a *App) GetSlidePreview(index int) (string, error) {
 	a.presentations.mu.Lock()
-	defer a.presentations.mu.Unlock()
 	if a.presentations.prep == nil {
+		a.presentations.mu.Unlock()
 		return "", fmt.Errorf("belum ada file yang disiapkan")
 	}
 	if index < 0 || index >= len(a.presentations.prep.files) {
+		a.presentations.mu.Unlock()
 		return "", fmt.Errorf("slide di luar jangkauan")
 	}
-	jpegBytes, err := resizeImageToJPEG(a.presentations.prep.files[index], 480, 72)
-	if err != nil {
-		return "", err
-	}
-	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpegBytes), nil
+	file := a.presentations.prep.files[index]
+	a.presentations.mu.Unlock()
+	// Encode outside mu (cached after first use) so previews never block
+	// slide changes behind the manager lock.
+	return a.presentations.previewDataURL(index, file)
 }
 
 func (a *App) StartPresentation(rundownID int, apiBase string, accessToken string) (PresentationState, error) {
@@ -411,6 +605,10 @@ func (a *App) StartPresentation(rundownID int, apiBase string, accessToken strin
 	if err := m.pushCurrentFrameLocked(); err != nil {
 		return m.stateLocked(), fmt.Errorf("presentasi live di backend, tetapi frame pertama gagal terkirim: %w", err)
 	}
+	// First frame is confirmed on the server; everything after this goes
+	// through the background worker so slide changes return instantly.
+	m.startPushWorkerLocked()
+	go m.preloadNeighbors(m.current)
 	return m.stateLocked(), nil
 }
 
@@ -433,11 +631,9 @@ func (a *App) ShowSlide(index int) (PresentationState, error) {
 		return m.stateLocked(), fmt.Errorf("slide di luar jangkauan")
 	}
 	m.current = index
-	if m.backendID > 0 {
-		if err := m.pushCurrentFrameLocked(); err != nil {
-			return m.stateLocked(), err
-		}
-	}
+	// Background worker uploads (and preloads neighbors); returning now
+	// keeps the operator UI responsive and lets rapid advances coalesce.
+	m.enqueuePushLocked()
 	return m.stateLocked(), nil
 }
 
@@ -452,11 +648,7 @@ func (a *App) NextSlide() (PresentationState, error) {
 		return m.stateLocked(), fmt.Errorf("sudah di slide terakhir")
 	}
 	m.current++
-	if m.backendID > 0 {
-		if err := m.pushCurrentFrameLocked(); err != nil {
-			return m.stateLocked(), err
-		}
-	}
+	m.enqueuePushLocked()
 	return m.stateLocked(), nil
 }
 
@@ -471,11 +663,7 @@ func (a *App) PrevSlide() (PresentationState, error) {
 		return m.stateLocked(), fmt.Errorf("sudah di slide pertama")
 	}
 	m.current--
-	if m.backendID > 0 {
-		if err := m.pushCurrentFrameLocked(); err != nil {
-			return m.stateLocked(), err
-		}
-	}
+	m.enqueuePushLocked()
 	return m.stateLocked(), nil
 }
 
@@ -490,6 +678,13 @@ func (a *App) EndPresentation() error {
 	rundownID := m.rundownID
 	m.backendID = 0
 	m.rundownID = 0
+	// Stop the push worker: pending requests are dropped, an in-flight
+	// upload may still land but the backend rejects frames for ended
+	// presentations.
+	if m.pushCh != nil {
+		close(m.pushCh)
+		m.pushCh = nil
+	}
 	return m.doJSON(http.MethodPost, m.backendURL(fmt.Sprintf("/rundowns/%d/presentations/%d/end", rundownID, backendID)), map[string]any{}, nil)
 }
 
