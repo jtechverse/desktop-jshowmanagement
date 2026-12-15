@@ -108,6 +108,24 @@ jobs:
           echo "DESKTOP_SOCKET_URL=$DESKTOP_SOCKET_URL" >> "$GITHUB_ENV"
           echo "API produksi: $DESKTOP_API_URL"
 
+      # main.go meng-embed frontend/dist — folder itu harus ada sebelum
+      # perintah Go apa pun (test/vet/build) dijalankan, termasuk di checkout
+      # CI yang bersih. Build frontend + salin ke embed desktop lebih dulu.
+      - name: Build frontend (untuk embed desktop)
+        shell: bash
+        working-directory: frontend
+        env:
+          VITE_API_URL: ${{ env.DESKTOP_API_URL }}
+          VITE_SOCKET_URL: ${{ env.DESKTOP_SOCKET_URL }}
+        run: |
+          npm ci
+          npm run build
+
+      - name: Salin hasil build frontend ke embed desktop
+        shell: bash
+        working-directory: desktop
+        run: node copy-dist.mjs
+
       - name: Test Go desktop
         shell: bash
         working-directory: desktop
