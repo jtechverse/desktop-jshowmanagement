@@ -12,15 +12,23 @@ import { isMobileDevice } from '@/lib/platform';
 export function MobileFullscreenButton() {
   const [mobile, setMobile] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [purePresentation, setPurePresentation] = useState(false);
 
   useEffect(() => {
     setMobile(isMobileDevice());
-    const onChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    setPurePresentation(document.body.classList.contains('stage-pure-presentation'));
+    const onChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+      setPurePresentation(document.body.classList.contains('stage-pure-presentation'));
+    };
     document.addEventListener('fullscreenchange', onChange);
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
   if (!mobile) return null;
+  // Clean guest-screen rule: in fullscreen pure presentation the slide is
+  // shown with zero overlays — no toggle button while already fullscreen.
+  if (isFullscreen && purePresentation) return null;
 
   const toggle = async () => {
     try {

@@ -361,6 +361,17 @@ export function MonitorPage() {
     if (purePresentation) void enterBrowserFullscreen();
   }, [purePresentation, enterBrowserFullscreen]);
 
+  // Mark the document while a pure presentation is on stage so global
+  // overlays (the mobile fullscreen button) can stay out of the clean
+  // guest-screen view — see MobileFullscreenButton.
+  useEffect(() => {
+    if (!purePresentation) return;
+    document.body.classList.add('stage-pure-presentation');
+    return () => {
+      document.body.classList.remove('stage-pure-presentation');
+    };
+  }, [purePresentation]);
+
   // F toggles browser fullscreen while a pure presentation is showing.
   useEffect(() => {
     if (!purePresentation) return;
@@ -500,7 +511,8 @@ export function MonitorPage() {
           ? 'h-[100dvh] w-screen overflow-hidden'
           : 'min-h-screen',
         purePresentation ? (transparent ? 'bg-transparent' : 'bg-black') : transparent ? 'bg-transparent' : 'bg-background',
-        purePresentation && 'cursor-pointer select-none',
+        purePresentation && !isFullscreen && 'cursor-pointer',
+        purePresentation && 'select-none',
       )}
       onPointerDown={purePresentation && !isFullscreen ? () => void enterBrowserFullscreen() : undefined}
     >
@@ -641,9 +653,10 @@ export function MonitorPage() {
       )}
 
       {/* HOLD edge indicator: slow red/orange breathing frame on every
-          screen edge while the show is held — visible in every display
-          mode (including pure presentation), gone the moment it resumes. */}
-      {gate === 'ok' && phase === 'hold' && (
+          screen edge while the show is held. Deliberately NOT shown in
+          pure presentation mode — that view is a clean guest-screen slide
+          preview with no overlays at all. Gone the moment it resumes. */}
+      {gate === 'ok' && phase === 'hold' && !purePresentation && (
         <>
           <div
             className={cn(
