@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -46,6 +48,12 @@ func TestFetchBackendMarkersAndTimecodeFire(t *testing.T) {
 	sawAuth := ""
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sawAuth = r.Header.Get("Authorization")
+		if r.URL.Path == "/api/rundowns/7/session" {
+			w.Header().Set("Content-Type", "application/json")
+			now := time.Now()
+			fmt.Fprintf(w, `{"id":3,"rundownId":7,"status":"running","isPaused":false,"segment":{"id":10},"startedAt":%q,"pausedAt":null,"totalPauseSec":0,"serverNow":%q}`, now.Format(time.RFC3339), now.Format(time.RFC3339))
+			return
+		}
 		if r.URL.Path == "/api/rundowns/7/resolume-state" {
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, `{"blackout":null,"masterMute":null,"desiredBlackout":null,"desiredMasterMute":null,"pending":false,"updatedAt":null}`)
@@ -176,5 +184,71 @@ func TestTestTriggerCountsTowardIndicator(t *testing.T) {
 	st := e.status()
 	if st.FiredCount != 1 || st.LastFired == nil || st.LastFired.Name != "Manual" {
 		t.Fatalf("manual test trigger must count: fired=%d last=%+v", st.FiredCount, st.LastFired)
+	}
+}
+
+// Engine-side session polling (regression test): automatic triggers used to
+// depend entirely on the frontend Showtime page pushing show position. When
+// the operator's desktop sat on the Resolume page instead — which still
+// primes the backend binding, enough for blackout/mute polling and manual
+// test fires — segment_start and timecode markers silently never fired. The
+// engine now polls the session snapshot itself once primed, so auto triggers
+// work from any page with no frontend pushes at all.
+func TestEnginePollsSessionWithoutFrontendSync(t *testing.T) {
+	var mu sync.Mutex
+	segID := 10
+	elapsedBase := 0.0 // fake show-elapsed seconds the fake backend reports
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/resolume-state"):
+			fmt.Fprint(w, `{"blackout":null,"masterMute":null,"desiredBlackout":null,"desiredMasterMute":null,"pending":false,"updatedAt":null}`)
+		case strings.HasSuffix(r.URL.Path, "/resolume-markers"):
+			fmt.Fprint(w, `[{"id":5,"name":"SegMarker","triggerType":"segment_start","timecodeSec":null,"segmentId":11,"segmentTitle":"Keynote","layer":2,"clip":4,"value":1,"oscAddress":null,"enabled":true},{"id":6,"name":"TcMarker","triggerType":"timecode","timecodeSec":30,"segmentId":null,"segmentTitle":null,"layer":1,"clip":7,"value":1,"oscAddress":null,"enabled":true}]`)
+		case strings.HasSuffix(r.URL.Path, "/session"):
+			mu.Lock()
+			defer mu.Unlock()
+			now := time.Now()
+			started := now.Add(-time.Duration(elapsedBase * float64(time.Second)))
+			fmt.Fprintf(w, `{"id":9,"rundownId":7,"status":"running","isPaused":false,"segment":{"id":%d,"title":"Seg","durationSec":300},"startedAt":%q,"pausedAt":null,"totalPauseSec":0,"serverNow":%q}`,
+				segID, started.Format(time.RFC3339), now.Format(time.RFC3339))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sender := &fakeSender{}
+	e := testEngine(t, sender)
+	t0 := time.Now()
+	// Prime ONLY the backend binding — exactly what the Resolume page does.
+	// No further frontend show-position pushes from here on.
+	e.sync(ShowSync{RundownID: 7, APIBase: srv.URL + "/api", AccessToken: "tok"}, t0)
+
+	e.loopTick(t0) // polls session (segment 10, elapsed ~0) + fetches markers
+	if len(sender.calls) != 0 {
+		t.Fatalf("fired before segment change: %v", sender.calls)
+	}
+
+	// Owner presses NEXT: the backend snapshot now reports segment 11.
+	mu.Lock()
+	segID = 11
+	mu.Unlock()
+	e.loopTick(t0.Add(1 * time.Second))
+	if len(sender.calls) != 1 || sender.calls[0].addr != "/composition/layers/2/clips/4/connect" {
+		t.Fatalf("segment marker did not fire from engine session poll: %v", sender.calls)
+	}
+
+	// Timecode 30s: report elapsed 29s, then let engine ticks estimate past it
+	// (the production loop ticks every 100ms between 1s polls).
+	mu.Lock()
+	elapsedBase = 29
+	mu.Unlock()
+	e.loopTick(t0.Add(2 * time.Second))
+	for i := 1; i <= 15; i++ {
+		e.tick(t0.Add(2*time.Second + time.Duration(i)*100*time.Millisecond))
+	}
+	if len(sender.calls) != 2 || sender.calls[1].addr != "/composition/layers/1/clips/7/connect" {
+		t.Fatalf("timecode marker did not fire from engine session poll: %v", sender.calls)
 	}
 }

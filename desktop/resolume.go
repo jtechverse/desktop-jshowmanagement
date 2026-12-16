@@ -201,6 +201,7 @@ type resolumeEngine struct {
 	backendMarkers   []resolvedMarker
 	backendLoaded    bool
 	lastFetch        time.Time
+	lastSessionPoll  time.Time
 	httpClient       *http.Client
 
 	// Composition state (blackout / master mute) mirrored to the backend.
@@ -283,6 +284,7 @@ func (e *resolumeEngine) run() {
 }
 
 func (e *resolumeEngine) loopTick(now time.Time) {
+	e.maybePollSession(now)
 	e.maybeFetchMarkers(now)
 	e.maybeSyncComposition(now)
 	e.tick(now)
@@ -384,6 +386,118 @@ func (e *resolumeEngine) fetchMarkers(rundownID int, apiBase, token string, now 
 		e.backendLoaded = true
 	}
 	e.lastFetch = now
+}
+
+// --- Engine-side session polling -------------------------------------------
+//
+// Auto triggers (segment-start and timecode markers) used to depend entirely
+// on the frontend Showtime page pushing show position. When the operator's
+// desktop was sitting on the Resolume page instead — which still primes the
+// backend binding, enough for blackout/mute polling and manual test fires —
+// no position sync ever arrived and automatic markers silently never fired.
+// Once primed with a rundown + credentials, the engine now polls the session
+// snapshot itself (1s) and feeds the same sync path, so auto triggers work
+// from any page. Frontend pushes continue to work and simply agree.
+
+type sessionSegmentWire struct {
+	ID int `json:"id"`
+}
+
+type sessionSnapshotWire struct {
+	ID            int                 `json:"id"`
+	RundownID     int                 `json:"rundownId"`
+	Status        string              `json:"status"`
+	IsPaused      bool                `json:"isPaused"`
+	Segment       *sessionSegmentWire `json:"segment"`
+	StartedAt     string              `json:"startedAt"`
+	PausedAt      *string             `json:"pausedAt"`
+	TotalPauseSec float64             `json:"totalPauseSec"`
+	ServerNow     string              `json:"serverNow"`
+}
+
+func (e *resolumeEngine) maybePollSession(now time.Time) {
+	e.mu.Lock()
+	rundownID := e.backendRundownID
+	apiBase := e.apiBase
+	token := e.accessToken
+	due := e.lastSessionPoll.IsZero() || now.Sub(e.lastSessionPoll) >= time.Second
+	if rundownID > 0 && apiBase != "" && token != "" && due {
+		e.lastSessionPoll = now
+	}
+	e.mu.Unlock()
+	if rundownID <= 0 || apiBase == "" || token == "" || !due {
+		return
+	}
+	e.pollSession(rundownID, apiBase, token)
+}
+
+func (e *resolumeEngine) pollSession(rundownID int, apiBase, token string) {
+	url := fmt.Sprintf("%s/rundowns/%d/session", strings.TrimRight(apiBase, "/"), rundownID)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	client := e.httpClient
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return
+	}
+	var snap sessionSnapshotWire
+	if json.Unmarshal(body, &snap) != nil {
+		return
+	}
+
+	segID := 0
+	if snap.Segment != nil {
+		segID = snap.Segment.ID
+	}
+	nowServer := time.Now()
+	if snap.ServerNow != "" {
+		if parsed, perr := time.Parse(time.RFC3339, snap.ServerNow); perr == nil {
+			nowServer = parsed
+		}
+	}
+	e.sync(ShowSync{
+		SessionID:   snap.ID,
+		PositionSec: showElapsedSecEngine(snap, nowServer),
+		Running:     snap.Status == "running",
+		Paused:      snap.IsPaused,
+		RundownID:   rundownID,
+		SegmentID:   segID,
+		APIBase:     apiBase,
+		AccessToken: token,
+	}, time.Now())
+}
+
+// showElapsedSecEngine mirrors the frontend's showElapsedSec: seconds since
+// session start excluding accumulated and ongoing pauses.
+func showElapsedSecEngine(s sessionSnapshotWire, nowServer time.Time) float64 {
+	if s.StartedAt == "" {
+		return 0
+	}
+	started, err := time.Parse(time.RFC3339, s.StartedAt)
+	if err != nil {
+		return 0
+	}
+	elapsed := nowServer.Sub(started).Seconds() - s.TotalPauseSec
+	if s.IsPaused && s.PausedAt != nil && strings.TrimSpace(*s.PausedAt) != "" {
+		if pausedAt, perr := time.Parse(time.RFC3339, *s.PausedAt); perr == nil {
+			elapsed -= nowServer.Sub(pausedAt).Seconds()
+		}
+	}
+	if elapsed < 0 || math.IsNaN(elapsed) {
+		return 0
+	}
+	return elapsed
 }
 
 func (e *resolumeEngine) resolvedMarkersLocked() []resolvedMarker {

@@ -37,7 +37,7 @@ import { api, API_BASE_URL, apiErrorCode, apiErrorMessage } from '@/lib/api';
 import { stageMonitorUrl } from '@/lib/monitor';
 import { useAuthStore } from '@/stores/auth';
 import { getAccessToken } from '@/lib/token';
-import { isDesktopApp } from '@/lib/platform';
+import { useIsDesktopApp } from '@/lib/platform';
 import { getResolumeStatusSafe, pushShowSync } from '@/lib/resolume';
 import { connectSocket, emitAck } from '@/lib/socket';
 import { computeTiming, serverNowMs, showElapsedSec } from '@/lib/time';
@@ -80,6 +80,7 @@ export function ShowtimePage() {
   const presFrameUrlRef = useRef<string | null>(null);
   const syncRef = useRef<{ snapshot: SessionSnapshot | null; receivedAt: number }>({ snapshot: null, receivedAt: Date.now() });
   syncRef.current = { snapshot, receivedAt };
+  const desktop = useIsDesktopApp();
   const detailRef = useRef<RundownDetail | null>(null);
   detailRef.current = detail;
   const currentUserIdRef = useRef<number | undefined>(undefined);
@@ -249,7 +250,7 @@ export function ShowtimePage() {
   // Resolume scheduler (1s heartbeat + immediate stop signal on unmount),
   // and surface the last fired clip in the header.
   useEffect(() => {
-    if (!isDesktopApp()) return;
+    if (!desktop) return;
     const push = () => {
       const { snapshot: s, receivedAt: ra } = syncRef.current;
       if (!s) return;
@@ -285,12 +286,12 @@ export function ShowtimePage() {
         paused: false,
       });
     };
-  }, []);
+  }, [desktop]);
 
   // Push immediately on segment change so segment-start Resolume markers
   // fire without waiting for the next 1s heartbeat.
   useEffect(() => {
-    if (!isDesktopApp() || !snapshot) return;
+    if (!desktop || !snapshot) return;
     pushShowSync({
       sessionId: snapshot.id,
       positionSec: showElapsedSec(snapshot, serverNowMs(snapshot, receivedAt, Date.now())),
@@ -302,7 +303,7 @@ export function ShowtimePage() {
       accessToken: getAccessToken() ?? '',
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snapshot?.segment?.id, snapshot?.status, snapshot?.isPaused]);
+  }, [desktop, snapshot?.segment?.id, snapshot?.status, snapshot?.isPaused]);
 
   // Live presentation preview (browser-viewable slide frame for this rundown).
   useEffect(() => {

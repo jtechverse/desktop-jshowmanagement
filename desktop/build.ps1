@@ -24,7 +24,6 @@ Write-Host 'Building desktop app (Go + Wails)...'
 New-Item -ItemType Directory -Force ./build/windows | Out-Null
 Copy-Item ./icon.ico ./build/windows/icon.ico -Force
 Copy-Item ./appicon.png ./build/appicon.png -Force
-Remove-Item ./build/windows/icon.ico -ErrorAction SilentlyContinue
 # NOTE: plain `go build` is refused by Wails at runtime (build-tags guard).
 # Always build through the Wails CLI, which embeds the WebView2 loader.
 # Set $env:DESKTOP_VERSION (e.g. '0.2.0') to bake the auto-update version in.
