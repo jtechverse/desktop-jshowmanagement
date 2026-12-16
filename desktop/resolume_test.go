@@ -1,7 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -156,5 +159,52 @@ func TestUDPSenderDeliversOscPacket(t *testing.T) {
 	}
 	if !strings.Contains(string(buf[:n]), "/composition/layers/1/clips/2/connect") {
 		t.Fatalf("packet missing address: %q", string(buf[:n]))
+	}
+}
+
+func TestExecuteDesiredBlackoutAndMute(t *testing.T) {
+	desired := `{"blackout":false,"masterMute":false,"desiredBlackout":true,"desiredMasterMute":true,"pending":true,"updatedAt":null}`
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, desired)
+	}))
+	defer backend.Close()
+
+	sender := &fakeSender{}
+	e := testEngine(t, sender)
+	// Arena currently: opacity 0.8 (not blacked out), volume 0.6 (not muted).
+	e.onCompositionSample(oscCompositionOpacity, 0.8)
+	e.onCompositionSample(oscCompositionVolume, 0.6)
+
+	e.executeDesired(9, backend.URL, "tok")
+	if len(sender.calls) != 2 {
+		t.Fatalf("expected 2 OSC sends (blackout+mute), got %+v", sender.calls)
+	}
+	if sender.calls[0].addr != oscCompositionOpacity || sender.calls[0].value != 0 {
+		t.Fatalf("blackout send = %+v, want opacity 0", sender.calls[0])
+	}
+	if sender.calls[1].addr != oscCompositionVolume || sender.calls[1].value != 0 {
+		t.Fatalf("mute send = %+v, want volume 0", sender.calls[1])
+	}
+
+	// Manager turns both back off: previous opacity/volume must be restored.
+	desired = `{"blackout":true,"masterMute":true,"desiredBlackout":false,"desiredMasterMute":false,"pending":true,"updatedAt":null}`
+	sender.calls = nil
+	e.executeDesired(9, backend.URL, "tok")
+	if len(sender.calls) != 2 {
+		t.Fatalf("expected 2 restore sends, got %+v", sender.calls)
+	}
+	if sender.calls[0].value != 0.8 {
+		t.Fatalf("opacity restore = %v, want previous 0.8", sender.calls[0].value)
+	}
+	if sender.calls[1].value != 0.6 {
+		t.Fatalf("volume restore = %v, want previous 0.6", sender.calls[1].value)
+	}
+
+	// Already in the desired state: no further sends.
+	sender.calls = nil
+	e.executeDesired(9, backend.URL, "tok")
+	if len(sender.calls) != 0 {
+		t.Fatalf("no-op desired state sent OSC: %+v", sender.calls)
 	}
 }

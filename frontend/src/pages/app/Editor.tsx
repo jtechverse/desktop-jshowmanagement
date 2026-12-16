@@ -520,10 +520,21 @@ export function EditorPage() {
   };
 
   const attemptStart = async () => {
+    // A live session already exists: joining it is always allowed — never
+    // block the manager from entering the running show.
+    if (runningSessionId) {
+      navigate(`/app/rundowns/${rundownId}/showtime`);
+      return;
+    }
     setRunBusy(true);
     try {
       const check = await api.get<{ ok: boolean; problems: string[] }>(`/rundowns/${rundownId}/run-check`);
       if (!check.data.ok) {
+        if (check.data.problems.includes('ALREADY_RUNNING')) {
+          toast.info('Show sedang berjalan — masuk ke sesi live.');
+          navigate(`/app/rundowns/${rundownId}/showtime`);
+          return;
+        }
         setRunProblems(check.data.problems);
         return;
       }
@@ -531,6 +542,10 @@ export function EditorPage() {
       toast.success('Show dimulai');
       navigate(`/app/rundowns/${rundownId}/showtime`);
     } catch (err) {
+      if (apiErrorCode(err) === 'ALREADY_RUNNING' || apiErrorCode(err) === 'SESSION_ALREADY_ACTIVE') {
+        navigate(`/app/rundowns/${rundownId}/showtime`);
+        return;
+      }
       toast.error(apiErrorMessage(err, 'Gagal memulai show.'));
     } finally {
       setRunBusy(false);

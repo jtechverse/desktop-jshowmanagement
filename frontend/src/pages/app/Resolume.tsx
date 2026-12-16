@@ -47,7 +47,7 @@ export function ResolumePage() {
   const [markers, setMarkers] = useState<ResolumeMarker[]>([]);
   const [loading, setLoading] = useState(true);
   const [markersLoading, setMarkersLoading] = useState(false);
-  const [settings, setSettings] = useState<ResolumeSettings>({ host: '127.0.0.1', port: 7000 });
+  const [settings, setSettings] = useState<ResolumeSettings>({ host: '127.0.0.1', port: 7000, feedbackPort: 7110 });
   const [status, setStatus] = useState<ResolumeStatus | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -305,7 +305,11 @@ export function ResolumePage() {
     e.preventDefault();
     setBusy(true);
     try {
-      await saveResolumeSettings({ host: settings.host.trim(), port: Number(settings.port) });
+      await saveResolumeSettings({
+        host: settings.host.trim(),
+        port: Number(settings.port),
+        feedbackPort: Number(settings.feedbackPort ?? 7110),
+      });
       toast.success('Koneksi Resolume disimpan');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal menyimpan koneksi.');
@@ -392,8 +396,21 @@ export function ResolumePage() {
                     <Label htmlFor="res-port">Port OSC</Label>
                     <Input id="res-port" type="number" min={1} max={65535} value={settings.port} onChange={(e) => setSettings({ ...settings, port: Number(e.target.value) })} />
                   </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="res-feedback-port">Port feedback OSC (status blackout/mute)</Label>
+                    <Input
+                      id="res-feedback-port"
+                      type="number"
+                      min={1}
+                      max={65535}
+                      value={settings.feedbackPort ?? 7110}
+                      onChange={(e) => setSettings({ ...settings, feedbackPort: Number(e.target.value) })}
+                    />
+                  </div>
                   <p className="text-xs leading-relaxed text-muted-foreground">
-                    Di Resolume: Preferences → OSC → OSC Input ON (default 7000).
+                    Di Resolume: Preferences → OSC → OSC Input ON (default 7000). Agar status Blackout &amp; Mute
+                    Master Audio terbaca realtime di Showtime, aktifkan juga OSC Output di Preferences → OSC dengan
+                    tujuan (destination) ke komputer ini pada port feedback di atas.
                   </p>
                   <Button type="submit" disabled={busy} className="w-full">
                     {busy && <Spinner />} <Save /> Simpan koneksi

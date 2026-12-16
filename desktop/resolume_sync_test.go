@@ -46,6 +46,11 @@ func TestFetchBackendMarkersAndTimecodeFire(t *testing.T) {
 	sawAuth := ""
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sawAuth = r.Header.Get("Authorization")
+		if r.URL.Path == "/api/rundowns/7/resolume-state" {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"blackout":null,"masterMute":null,"desiredBlackout":null,"desiredMasterMute":null,"pending":false,"updatedAt":null}`)
+			return
+		}
 		if r.URL.Path != "/api/rundowns/7/resolume-markers" || r.URL.Query().Get("enabledOnly") != "true" {
 			t.Errorf("unexpected request %s?%s", r.URL.Path, r.URL.RawQuery)
 			http.NotFound(w, r)

@@ -153,6 +153,16 @@ export interface ResolumeMarker {
   updatedAt: string | null;
 }
 
+/** Composition-level Resolume state mirrored from the desktop engine. */
+export interface ResolumeStateInfo {
+  blackout: boolean | null;
+  masterMute: boolean | null;
+  desiredBlackout: boolean | null;
+  desiredMasterMute: boolean | null;
+  pending: boolean;
+  updatedAt: string | null;
+}
+
 export type PresentationMode = 'rundown' | 'presentation' | 'pip';
 export type PipPosition = 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
 

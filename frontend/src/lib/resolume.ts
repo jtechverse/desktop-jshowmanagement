@@ -6,6 +6,8 @@ import type { ResolumeMarker } from './types';
 export interface ResolumeSettings {
   host: string;
   port: number;
+  /** UDP port this app listens on for Arena OSC feedback (blackout/mute state). */
+  feedbackPort?: number;
 }
 
 export interface ClipMapping {

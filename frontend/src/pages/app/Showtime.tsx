@@ -3,6 +3,7 @@ import {
   Ban,
   Check,
   FileBarChart2,
+  LightbulbOff,
   Loader2,
   MonitorSmartphone,
   Pause,
@@ -12,6 +13,7 @@ import {
   SkipForward,
   Square,
   Timer,
+  VolumeX,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -39,7 +41,7 @@ import { isDesktopApp } from '@/lib/platform';
 import { getResolumeStatusSafe, pushShowSync } from '@/lib/resolume';
 import { connectSocket, emitAck } from '@/lib/socket';
 import { computeTiming, serverNowMs, showElapsedSec } from '@/lib/time';
-import type { PresentationCurrent, RundownDetail, SessionSnapshot } from '@/lib/types';
+import type { PresentationCurrent, ResolumeStateInfo, RundownDetail, SessionSnapshot } from '@/lib/types';
 import { cn, formatDuration } from '@/lib/utils';
 
 export function ShowtimePage() {
@@ -64,6 +66,11 @@ export function ShowtimePage() {
   const [outputOpen, setOutputOpen] = useState(false);
   const [outputUrl, setOutputUrl] = useState<string | null>(null);
   const [resolumeStatusText, setResolumeStatusText] = useState<string | null>(null);
+  const [resolumeState, setResolumeState] = useState<ResolumeStateInfo | null>(null);
+  const [prodDraft, setProdDraft] = useState('');
+  const [techDraft, setTechDraft] = useState('');
+  const prodFocusedRef = useRef(false);
+  const techFocusedRef = useRef(false);
   const [presCurrent, setPresCurrent] = useState<PresentationCurrent | null>(null);
   const [presFrameUrl, setPresFrameUrl] = useState<string | null>(null);
   const presSeqRef = useRef(0);
@@ -170,6 +177,42 @@ export function ShowtimePage() {
     // Re-join only when the target session changes, not on every snapshot.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshot?.id, snapshot?.status, applySnapshot]);
+
+  // Live notes drafts: follow the current segment, but never clobber text
+  // the manager is typing right now.
+  useEffect(() => {
+    const s = snapshot?.segment;
+    if (!s) return;
+    if (!prodFocusedRef.current) setProdDraft(s.notes ?? '');
+    if (!techFocusedRef.current) setTechDraft(s.avNotes ?? '');
+  }, [snapshot?.segment?.id, snapshot?.segment?.notes, snapshot?.segment?.avNotes]);
+
+  // Resolume composition state (blackout / master mute): initial fetch,
+  // realtime pushes, and a slow poll as fallback while the show runs.
+  useEffect(() => {
+    if (snapshot?.status !== 'running') return;
+    let alive = true;
+    const fetchState = async () => {
+      try {
+        const res = await api.get<ResolumeStateInfo>(`/rundowns/${rundownId}/resolume-state`);
+        if (alive) setResolumeState(res.data);
+      } catch {
+        // Keep last known state; next poll/socket push retries.
+      }
+    };
+    void fetchState();
+    const poll = setInterval(() => void fetchState(), 3000);
+    const socket = connectSocket();
+    const onState = (p: { rundownId?: number; state?: ResolumeStateInfo }) => {
+      if (p?.rundownId === rundownId && p.state) setResolumeState(p.state);
+    };
+    socket.on('resolume:state', onState);
+    return () => {
+      alive = false;
+      clearInterval(poll);
+      socket.off('resolume:state', onState);
+    };
+  }, [rundownId, snapshot?.status]);
 
   // Desktop-only: stream the show-elapsed timeline position to the Go
   // Resolume scheduler (1s heartbeat + immediate stop signal on unmount),
@@ -422,6 +465,40 @@ export function ShowtimePage() {
     }
   };
 
+  const saveLiveNotes = async () => {
+    setBusy('notes');
+    try {
+      await api.patch(`/rundowns/${rundownId}/segments/current/notes`, {
+        notes: prodDraft.trim() ? prodDraft : null,
+        avNotes: techDraft.trim() ? techDraft : null,
+      });
+      toast.success('Catatan live diperbarui di semua layar');
+      void loadSession();
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Gagal menyimpan catatan live.'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const toggleResolume = async (kind: 'blackout' | 'masterMute') => {
+    const effective =
+      kind === 'blackout'
+        ? (resolumeState?.desiredBlackout ?? resolumeState?.blackout ?? false)
+        : (resolumeState?.desiredMasterMute ?? resolumeState?.masterMute ?? false);
+    setBusy('resolume');
+    try {
+      const res = await api.post<ResolumeStateInfo>(`/rundowns/${rundownId}/resolume/command`, {
+        [kind]: !effective,
+      });
+      setResolumeState(res.data);
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Gagal mengirim perintah ke Resolume.'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const saveCue = async () => {
     setBusy('cue');
     try {
@@ -476,6 +553,8 @@ export function ShowtimePage() {
 
   const timing = computeTiming(snapshot, serverNowMs(snapshot, receivedAt, nowClient));
   const seg = snapshot.segment;
+  const effBlackout = resolumeState?.desiredBlackout ?? resolumeState?.blackout ?? null;
+  const effMasterMute = resolumeState?.desiredMasterMute ?? resolumeState?.masterMute ?? null;
   const progress = seg ? Math.min(100, Math.max(0, (timing.elapsedSec / seg.durationSec) * 100)) : 0;
   const overtime = timing.remainingSec < 0;
   const warn = !snapshot.isPaused && timing.remainingSec <= snapshot.warningThresholdSec && snapshot.status === 'running';
@@ -711,6 +790,101 @@ export function ShowtimePage() {
               >
                 <ScrollText /> Ubah teks prompter live
               </Button>
+            </div>
+          )}
+
+          {canControl && snapshot.status === 'running' && (
+            <div className="space-y-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5 rounded-xl border border-border bg-background/40 p-3.5">
+                  <Label htmlFor="live-prod-notes">Catatan produksi (live)</Label>
+                  <Textarea
+                    id="live-prod-notes"
+                    rows={3}
+                    value={prodDraft}
+                    onFocus={() => {
+                      prodFocusedRef.current = true;
+                    }}
+                    onBlur={() => {
+                      prodFocusedRef.current = false;
+                    }}
+                    onChange={(e) => setProdDraft(e.target.value)}
+                    placeholder="Catatan produksi segmen ini — langsung tampil di stage monitor…"
+                  />
+                </div>
+                <div className="space-y-1.5 rounded-xl border border-border bg-background/40 p-3.5">
+                  <Label htmlFor="live-tech-notes">Catatan teknis — videotron &amp; lighting (live)</Label>
+                  <Textarea
+                    id="live-tech-notes"
+                    rows={3}
+                    value={techDraft}
+                    onFocus={() => {
+                      techFocusedRef.current = true;
+                    }}
+                    onBlur={() => {
+                      techFocusedRef.current = false;
+                    }}
+                    onChange={(e) => setTechDraft(e.target.value)}
+                    placeholder="Cue teknis LED/videotron & lighting segmen ini…"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end">
+                <Button size="sm" disabled={busy !== null} onClick={() => void saveLiveNotes()}>
+                  {busy === 'notes' ? <Spinner /> : <Check />} Simpan catatan live
+                </Button>
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-border bg-background/40 p-3.5">
+                <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
+                  Resolume — komposisi sesi ini
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void toggleResolume('blackout')}
+                    className={cn(
+                      'gap-2 border',
+                      effBlackout === true
+                        ? 'resolume-glow-on'
+                        : effBlackout === false
+                          ? 'resolume-glow-off'
+                          : 'border-border bg-surface text-foreground',
+                    )}
+                    aria-pressed={effBlackout === true}
+                  >
+                    <LightbulbOff /> Blackout
+                    <Badge variant={effBlackout === true ? 'destructive' : 'success'}>
+                      {effBlackout === null ? 'belum diketahui' : effBlackout ? 'AKTIF' : 'NONAKTIF'}
+                    </Badge>
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void toggleResolume('masterMute')}
+                    className={cn(
+                      'gap-2 border',
+                      effMasterMute === true
+                        ? 'resolume-glow-on'
+                        : effMasterMute === false
+                          ? 'resolume-glow-off'
+                          : 'border-border bg-surface text-foreground',
+                    )}
+                    aria-pressed={effMasterMute === true}
+                  >
+                    <VolumeX /> Mute Master Audio
+                    <Badge variant={effMasterMute === true ? 'destructive' : 'success'}>
+                      {effMasterMute === null ? 'belum diketahui' : effMasterMute ? 'AKTIF' : 'NONAKTIF'}
+                    </Badge>
+                  </Button>
+                </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Merah menyala = aktif di Resolume Arena. Hijau berpendar pelan = nonaktif. Status mengikuti
+                  kondisi komposisi di Arena secara realtime (desktop membaca opacity/volume komposisi).
+                  {resolumeState?.pending ? ' Perintah terakhir sedang dikirim ke desktop…' : ''}
+                </p>
+              </div>
             </div>
           )}
         </div>

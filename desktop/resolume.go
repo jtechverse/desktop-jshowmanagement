@@ -34,7 +34,20 @@ import (
 type ResolumeSettings struct {
 	Host string `json:"host"`
 	Port int    `json:"port"`
+	// FeedbackPort is the UDP port this app listens on for Arena OSC
+	// output (composition opacity/volume feedback for blackout/mute state).
+	FeedbackPort int `json:"feedbackPort"`
 }
+
+// Composition-level parameters used for blackout + master-mute state.
+// Resolume has no dedicated blackout/mute OSC addresses: blackout is the
+// composition opacity at zero, master mute is the master volume at zero
+// (both documented composition parameters, pollable with "?").
+const (
+	oscCompositionOpacity = "/composition/video/opacity"
+	oscCompositionVolume  = "/composition/audio/volume"
+	defaultFeedbackPort   = 7110
+)
 
 type ClipMapping struct {
 	ID           string  `json:"id"`
@@ -189,6 +202,16 @@ type resolumeEngine struct {
 	backendLoaded    bool
 	lastFetch        time.Time
 	httpClient       *http.Client
+
+	// Composition state (blackout / master mute) mirrored to the backend.
+	feedbackServer    *osc.Server
+	feedbackStarted   bool
+	compOpacity       *float64
+	compVolume        *float64
+	prevOpacity       float64
+	prevVolume        float64
+	lastCompPoll      time.Time
+	lastReportedState string
 }
 
 func resolumeStorePath() string {
@@ -202,7 +225,7 @@ func resolumeStorePath() string {
 func newResolumeEngine(storePath string, sender oscSender) *resolumeEngine {
 	e := &resolumeEngine{
 		storePath:  storePath,
-		settings:   ResolumeSettings{Host: "127.0.0.1", Port: 7000},
+		settings:   ResolumeSettings{Host: "127.0.0.1", Port: 7000, FeedbackPort: defaultFeedbackPort},
 		sender:     sender,
 		fired:      map[string]bool{},
 		httpClient: &http.Client{Timeout: 5 * time.Second},
@@ -222,6 +245,9 @@ func (e *resolumeEngine) load() {
 	}
 	if store.Settings.Host != "" && store.Settings.Port > 0 {
 		e.settings = store.Settings
+	}
+	if e.settings.FeedbackPort <= 0 {
+		e.settings.FeedbackPort = defaultFeedbackPort
 	}
 	if store.Mappings != nil {
 		e.mappings = store.Mappings
@@ -258,6 +284,7 @@ func (e *resolumeEngine) run() {
 
 func (e *resolumeEngine) loopTick(now time.Time) {
 	e.maybeFetchMarkers(now)
+	e.maybeSyncComposition(now)
 	e.tick(now)
 }
 
@@ -533,6 +560,277 @@ func (e *resolumeEngine) status() ResolumeStatus {
 	return st
 }
 
+// --- Composition state (blackout / master mute) -------------------------------
+//
+// Arena has no dedicated blackout/mute OSC addresses. Blackout is modeled
+// as composition opacity (0 = black, restore previous opacity) and master
+// mute as composition volume (0 = silent, restore previous volume). State
+// is discovered by polling the parameters with "?" queries and by OSC
+// output feedback; desired values commanded by the show manager are
+// executed here and reported back so every manager screen recolors live.
+
+func oscFloatArg(v interface{}) (float64, bool) {
+	switch n := v.(type) {
+	case float32:
+		return float64(n), true
+	case float64:
+		return n, true
+	case int32:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	}
+	return 0, false
+}
+
+func (e *resolumeEngine) runFeedbackListener() {
+	e.mu.Lock()
+	port := e.settings.FeedbackPort
+	if port <= 0 {
+		port = defaultFeedbackPort
+	}
+	e.feedbackStarted = true
+	e.mu.Unlock()
+
+	dispatcher := osc.NewStandardDispatcher()
+	dispatcher.AddMsgHandler(oscCompositionOpacity, osc.HandlerFunc(func(msg *osc.Message) {
+		if v, ok := oscFloatArg(msg.Arguments[0]); ok {
+			e.onCompositionSample(oscCompositionOpacity, v)
+		}
+	}))
+	dispatcher.AddMsgHandler(oscCompositionVolume, osc.HandlerFunc(func(msg *osc.Message) {
+		if v, ok := oscFloatArg(msg.Arguments[0]); ok {
+			e.onCompositionSample(oscCompositionVolume, v)
+		}
+	}))
+	server := &osc.Server{Addr: fmt.Sprintf(":%d", port), Dispatcher: dispatcher}
+	e.mu.Lock()
+	e.feedbackServer = server
+	e.mu.Unlock()
+	_ = server.ListenAndServe()
+}
+
+func (e *resolumeEngine) restartFeedbackListener() {
+	e.mu.Lock()
+	started := e.feedbackStarted
+	server := e.feedbackServer
+	e.feedbackServer = nil
+	e.mu.Unlock()
+	if !started {
+		return
+	}
+	if server != nil {
+		_ = server.CloseConnection()
+	}
+	time.Sleep(150 * time.Millisecond)
+	go e.runFeedbackListener()
+}
+
+func (e *resolumeEngine) onCompositionSample(address string, value float64) {
+	e.mu.Lock()
+	switch address {
+	case oscCompositionOpacity:
+		v := value
+		e.compOpacity = &v
+		if v > 0.001 {
+			e.prevOpacity = v
+		}
+	case oscCompositionVolume:
+		v := value
+		e.compVolume = &v
+		if v > 0.001 {
+			e.prevVolume = v
+		}
+	default:
+		e.mu.Unlock()
+		return
+	}
+	e.mu.Unlock()
+	e.reportStateAsync()
+}
+
+// knownStateLocked derives blackout/mute from the latest samples (nil = unknown).
+func (e *resolumeEngine) knownStateLocked() (blackout *bool, masterMute *bool) {
+	if e.compOpacity != nil {
+		b := *e.compOpacity <= 0.001
+		blackout = &b
+	}
+	if e.compVolume != nil {
+		m := *e.compVolume <= 0.001
+		masterMute = &m
+	}
+	return blackout, masterMute
+}
+
+type resolumeStateWire struct {
+	Blackout          *bool `json:"blackout"`
+	MasterMute        *bool `json:"masterMute"`
+	DesiredBlackout   *bool `json:"desiredBlackout"`
+	DesiredMasterMute *bool `json:"desiredMasterMute"`
+}
+
+func boolKey(b *bool) string {
+	if b == nil {
+		return "nil"
+	}
+	if *b {
+		return "true"
+	}
+	return "false"
+}
+
+func (e *resolumeEngine) reportStateAsync() {
+	e.mu.Lock()
+	rundownID := e.backendRundownID
+	apiBase := e.apiBase
+	token := e.accessToken
+	blackout, masterMute := e.knownStateLocked()
+	e.mu.Unlock()
+	if rundownID <= 0 || apiBase == "" || token == "" {
+		return
+	}
+	if blackout == nil && masterMute == nil {
+		return
+	}
+	key := boolKey(blackout) + "|" + boolKey(masterMute)
+	e.mu.Lock()
+	if e.lastReportedState == key {
+		e.mu.Unlock()
+		return
+	}
+	e.lastReportedState = key
+	e.mu.Unlock()
+
+	go func() {
+		payload := struct {
+			Blackout   *bool `json:"blackout,omitempty"`
+			MasterMute *bool `json:"masterMute,omitempty"`
+		}{Blackout: blackout, MasterMute: masterMute}
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return
+		}
+		url := fmt.Sprintf("%s/rundowns/%d/resolume-state", strings.TrimRight(apiBase, "/"), rundownID)
+		req, err := http.NewRequest(http.MethodPost, url, bytesReader(raw))
+		if err != nil {
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		client := e.httpClient
+		if client == nil {
+			client = &http.Client{Timeout: 5 * time.Second}
+		}
+		resp, err := client.Do(req)
+		if err == nil {
+			resp.Body.Close()
+		}
+	}()
+}
+
+func bytesReader(b []byte) io.Reader {
+	return strings.NewReader(string(b))
+}
+
+func (e *resolumeEngine) maybeSyncComposition(now time.Time) {
+	e.mu.Lock()
+	rundownID := e.backendRundownID
+	apiBase := e.apiBase
+	token := e.accessToken
+	due := e.lastCompPoll.IsZero() || now.Sub(e.lastCompPoll) >= 2*time.Second
+	if rundownID > 0 && apiBase != "" && token != "" && due {
+		e.lastCompPoll = now
+	}
+	e.mu.Unlock()
+	if rundownID <= 0 || apiBase == "" || token == "" || !due {
+		return
+	}
+	e.syncComposition(rundownID, apiBase, token)
+}
+
+func (e *resolumeEngine) syncComposition(rundownID int, apiBase, token string) {
+	e.executeDesired(rundownID, apiBase, token)
+	e.queryComposition()
+	e.reportStateAsync()
+}
+
+func (e *resolumeEngine) executeDesired(rundownID int, apiBase, token string) {
+	url := fmt.Sprintf("%s/rundowns/%d/resolume-state", strings.TrimRight(apiBase, "/"), rundownID)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	client := e.httpClient
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return
+	}
+	var wire resolumeStateWire
+	if json.Unmarshal(body, &wire) != nil {
+		return
+	}
+
+	e.mu.Lock()
+	settings := e.settings
+	blackoutKnown, muteKnown := e.knownStateLocked()
+	prevOpacity, prevVolume := e.prevOpacity, e.prevVolume
+	e.mu.Unlock()
+
+	type send struct {
+		addr  string
+		value float64
+	}
+	var sends []send
+	if wire.DesiredBlackout != nil && (blackoutKnown == nil || *blackoutKnown != *wire.DesiredBlackout) {
+		target := 0.0
+		if !*wire.DesiredBlackout {
+			target = prevOpacity
+			if target <= 0.001 {
+				target = 1
+			}
+		}
+		sends = append(sends, send{oscCompositionOpacity, target})
+	}
+	if wire.DesiredMasterMute != nil && (muteKnown == nil || *muteKnown != *wire.DesiredMasterMute) {
+		target := 0.0
+		if !*wire.DesiredMasterMute {
+			target = prevVolume
+			if target <= 0.001 {
+				target = 1
+			}
+		}
+		sends = append(sends, send{oscCompositionVolume, target})
+	}
+	for _, s := range sends {
+		if err := e.sender.Send(s.addr, s.value, settings.Host, settings.Port); err == nil {
+			e.onCompositionSample(s.addr, s.value)
+		}
+	}
+}
+
+func (e *resolumeEngine) queryComposition() {
+	e.mu.Lock()
+	settings := e.settings
+	e.mu.Unlock()
+	client := osc.NewClient(settings.Host, settings.Port)
+	for _, addr := range []string{oscCompositionOpacity, oscCompositionVolume} {
+		msg := osc.NewMessage(addr)
+		msg.Append("?")
+		_ = client.Send(msg)
+	}
+}
+
 // --- App bindings -------------------------------------------------------------
 
 func (a *App) GetResolumeSettings() ResolumeSettings {
@@ -549,10 +847,24 @@ func (a *App) SaveResolumeSettings(s ResolumeSettings) error {
 	if s.Port < 1 || s.Port > 65535 {
 		return fmt.Errorf("port harus 1–65535")
 	}
+	if s.FeedbackPort == 0 {
+		s.FeedbackPort = defaultFeedbackPort
+	}
+	if s.FeedbackPort < 1 || s.FeedbackPort > 65535 {
+		return fmt.Errorf("port feedback harus 1–65535")
+	}
 	a.resolume.mu.Lock()
-	defer a.resolume.mu.Unlock()
+	oldFeedbackPort := a.resolume.settings.FeedbackPort
 	a.resolume.settings = s
-	return a.resolume.persistLocked()
+	err := a.resolume.persistLocked()
+	a.resolume.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if oldFeedbackPort != s.FeedbackPort {
+		a.resolume.restartFeedbackListener()
+	}
+	return nil
 }
 
 func (a *App) ListClipMappings() []ClipMapping {
