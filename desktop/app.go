@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"runtime"
+	"sync"
 )
 
 // Version is kept in sync with frontend/package.json for local builds.
@@ -19,6 +20,15 @@ type App struct {
 	resolume      *resolumeEngine
 	presentations *presentationManager
 	desktopAuth   *desktopAuthManager
+
+	// Broadcast tray poller state (see broadcast_poll.go). The seen-set is
+	// memory-only on purpose: still-active broadcasts re-toast on every
+	// launch, and live ones toast as they arrive — even while the window
+	// is hidden in the tray, where webview timers may be throttled.
+	broadcastMu     sync.Mutex
+	broadcastSeen   map[string]bool
+	broadcastToken  string
+	broadcastOnce   sync.Once
 }
 
 func NewApp() *App {
@@ -34,6 +44,7 @@ func (a *App) startup(ctx context.Context) {
 	go a.resolume.run()
 	go a.resolume.runFeedbackListener()
 	startLocalDiscovery()
+	a.broadcastOnce.Do(func() { go a.runBroadcastPoll() })
 }
 
 // AppInfo is returned to the frontend (Account page shows it when running

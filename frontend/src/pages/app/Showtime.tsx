@@ -753,41 +753,6 @@ export function ShowtimePage() {
             </CardContent>
           </Card>
 
-          {presCurrent?.presentation && (
-            <Card className="overflow-hidden border-primary/40">
-              <CardHeader className="flex-row items-center gap-2 pb-2">
-                <CardTitle className="flex items-center gap-2 text-sm">
-                  <Badge variant="live" className="animate-pulse">PRESENTASI LIVE</Badge>
-                  {presCurrent.presentation.title}
-                </CardTitle>
-                <span className="ml-auto font-mono text-xs tabular-nums text-muted-foreground">
-                  slide {(presCurrent.presentation.currentSlideIndex ?? 0) + 1} / {presCurrent.presentation.slideCount}
-                </span>
-              </CardHeader>
-              <CardContent>
-                {presFrameUrl ? (
-                  <img src={presFrameUrl} alt="Slide presentasi yang sedang tayang" className="max-h-80 w-full rounded-xl border border-border bg-black object-contain" />
-                ) : (
-                  <p className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-                    Menunggu frame slide dari aplikasi desktop…
-                  </p>
-                )}
-                {role === 'owner' && (
-                  <div className="mt-3 flex justify-end">
-                    <Button
-                      variant="destructive"
-                      size="sm"
-                      disabled={busy === 'pres-disable'}
-                      onClick={() => setPresDisableOpen(true)}
-                    >
-                      <Ban /> Nonaktifkan sesi presentasi
-                    </Button>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          )}
-
           {snapshot.isPaused && holdLimitSec !== null && holdRemainingSec !== null && (
             <Card
               className={cn('border-2', holdUrgent ? 'animate-pulse border-red-500 bg-red-500/10' : 'border-warning/60 bg-warning/10')}
@@ -932,6 +897,41 @@ export function ShowtimePage() {
                   {busy === 'notes' ? <Spinner /> : <Check />} Simpan catatan live
                 </Button>
               </div>
+
+              {presCurrent?.presentation && (
+                <Card className="overflow-hidden border-primary/40">
+                  <CardHeader className="flex-row items-center gap-2 pb-2">
+                    <CardTitle className="flex items-center gap-2 text-sm">
+                      <Badge variant="live" className="animate-pulse">PRESENTASI LIVE</Badge>
+                      {presCurrent.presentation.title}
+                    </CardTitle>
+                    <span className="ml-auto font-mono text-xs tabular-nums text-muted-foreground">
+                      slide {(presCurrent.presentation.currentSlideIndex ?? 0) + 1} / {presCurrent.presentation.slideCount}
+                    </span>
+                  </CardHeader>
+                  <CardContent>
+                    {presFrameUrl ? (
+                      <img src={presFrameUrl} alt="Slide presentasi yang sedang tayang" className="max-h-80 w-full rounded-xl border border-border bg-black object-contain" />
+                    ) : (
+                      <p className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+                        Menunggu frame slide dari aplikasi desktop…
+                      </p>
+                    )}
+                    {role === 'owner' && (
+                      <div className="mt-3 flex justify-end">
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          disabled={busy === 'pres-disable'}
+                          onClick={() => setPresDisableOpen(true)}
+                        >
+                          <Ban /> Nonaktifkan sesi presentasi
+                        </Button>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
 
               <div className="space-y-2 rounded-xl border border-border bg-background/40 p-3.5">
                 <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
