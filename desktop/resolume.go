@@ -682,6 +682,13 @@ func boolKey(b *bool) string {
 }
 
 func (e *resolumeEngine) reportStateAsync() {
+	e.reportState(false)
+}
+
+// reportState posts the known composition state to the backend. Forced
+// reports (the periodic sync cycle) double as a desktop heartbeat so the
+// manager UI can tell whether an engine is actually bound and alive.
+func (e *resolumeEngine) reportState(force bool) {
 	e.mu.Lock()
 	rundownID := e.backendRundownID
 	apiBase := e.apiBase
@@ -696,7 +703,7 @@ func (e *resolumeEngine) reportStateAsync() {
 	}
 	key := boolKey(blackout) + "|" + boolKey(masterMute)
 	e.mu.Lock()
-	if e.lastReportedState == key {
+	if !force && e.lastReportedState == key {
 		e.mu.Unlock()
 		return
 	}
@@ -753,7 +760,7 @@ func (e *resolumeEngine) maybeSyncComposition(now time.Time) {
 func (e *resolumeEngine) syncComposition(rundownID int, apiBase, token string) {
 	e.executeDesired(rundownID, apiBase, token)
 	e.queryComposition()
-	e.reportStateAsync()
+	e.reportState(true)
 }
 
 func (e *resolumeEngine) executeDesired(rundownID int, apiBase, token string) {

@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { AppLayout } from '@/components/AppLayout';
+import { MobileFullscreenButton } from '@/components/MobileFullscreenButton';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { RequireAuth } from '@/components/RequireAuth';
 import { Toaster } from '@/components/ui/feedback';
@@ -69,6 +70,7 @@ export default function App() {
     // Keyed by pathname: navigating away resets a tripped boundary instead
     // of leaving the recovery screen stuck over a healthy route.
     <ErrorBoundary key={location.pathname}>
+      <MobileFullscreenButton />
       <Routes>
         <Route element={<PublicLayout />}>
           <Route index element={<LandingRoute />} />

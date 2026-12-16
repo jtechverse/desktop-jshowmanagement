@@ -256,6 +256,43 @@ func TestRestoreDesktopSessionIgnoresOtherServerSession(t *testing.T) {
 	}
 }
 
+func TestRestoreDesktopSessionFollowsLocalServerIPChange(t *testing.T) {
+	// The server moved to a new address (second httptest server stands in
+	// for the new LAN IP): the stored cookie must be presented to the NEW
+	// address and the session re-persisted there.
+	newServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/auth/refresh" {
+			http.NotFound(w, r)
+			return
+		}
+		if !strings.Contains(r.Header.Get("Cookie"), "jsm_refresh=cookie-one") {
+			t.Errorf("refresh must present the stored cookie, got %q", r.Header.Get("Cookie"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Set-Cookie", "jsm_refresh=cookie-two; HttpOnly; Path=/api/auth")
+		fmt.Fprint(w, `{"user":{"id":9,"email":"google.user@test.dev"},"accessToken":"acc-2"}`)
+	}))
+	defer newServer.Close()
+
+	m := newDesktopAuthManager()
+	m.sessionPath = filepath.Join(t.TempDir(), "desktop-session.json")
+	// Saved session points at the OLD address (another loopback port).
+	m.persistSessionLocked("jsm_refresh=cookie-one", "http://127.0.0.1:4311/api")
+	app := &App{desktopAuth: m}
+
+	restored, err := app.RestoreDesktopSession(newServer.URL + "/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored == nil || restored["accessToken"] != "acc-2" {
+		t.Fatalf("restore across local IP change = %v, want acc-2", restored)
+	}
+	saved, ok := m.loadSession()
+	if !ok || saved.APIBase != newServer.URL+"/api" {
+		t.Fatalf("session must be re-persisted at the new address, got %+v ok=%v", saved, ok)
+	}
+}
+
 func TestDesktopCallbackMissingCode(t *testing.T) {
 	m := newDesktopAuthManager()
 	m.sessionPath = filepath.Join(t.TempDir(), "desktop-session.json")

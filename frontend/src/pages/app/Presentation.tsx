@@ -6,6 +6,7 @@ import {
   Pause,
   Play,
   Presentation as PresentationIcon,
+  RefreshCw,
   Square,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -51,6 +52,7 @@ export function PresentationPage() {
   const [autoSec, setAutoSec] = useState('8');
   const stateRef = useRef<PresentationState | null>(null);
   stateRef.current = state;
+  const endedNotifiedRef = useRef<number | null>(null);
 
   const applyState = useCallback(async (s: PresentationState) => {
     setState(s);
@@ -65,6 +67,53 @@ export function PresentationPage() {
       setPreviewUrl(null);
     }
   }, []);
+
+  /**
+   * Re-sync with the backend session: if the owner disabled this
+   * presentation (or it ended elsewhere), stop local playback and reset
+   * the page instead of showing a stale LIVE state. When nothing is
+   * started locally, a manual refresh re-attaches to a live session.
+   */
+  const checkPresentationSession = useCallback(
+    async (manual: boolean) => {
+      if (manual) setBusy('refresh');
+      try {
+        const local = await getPresentationState();
+        if (local.started && local.rundownId) {
+          const cur = await api
+            .get<{ presentation: { id: number } | null }>(`/rundowns/${local.rundownId}/presentations/current`)
+            .catch(() => null);
+          const liveId = cur?.data?.presentation?.id ?? null;
+          if (liveId === null || liveId !== local.backendId) {
+            if (endedNotifiedRef.current !== local.backendId) {
+              endedNotifiedRef.current = local.backendId;
+              await endPresentation().catch(() => {});
+              const fresh = await getPresentationState();
+              await applyState(fresh);
+              setAutoPlay(false);
+              toast.warning('Sesi presentasi sudah dinonaktifkan owner — halaman diperbarui.');
+            }
+            return;
+          }
+          if (manual) toast.success('Sesi presentasi masih live');
+          return;
+        }
+        if (!manual) return;
+        const resumed = await resumePresentation();
+        await applyState(resumed);
+        if (resumed.started) {
+          toast.success(resumed.resumed ? 'Sesi presentasi dilanjutkan' : 'Terhubung ke sesi presentasi live');
+        } else {
+          toast.info('Belum ada sesi presentasi live.');
+        }
+      } catch {
+        if (manual) toast.error('Gagal memuat ulang sesi presentasi.');
+      } finally {
+        if (manual) setBusy(null);
+      }
+    },
+    [applyState],
+  );
 
   useEffect(() => {
     if (!desktop) return;
@@ -114,6 +163,13 @@ export function PresentationPage() {
     const t = setInterval(pushPresentationToken, 30_000);
     return () => clearInterval(t);
   }, [desktop]);
+
+  // Auto-refresh: notice owner-disabled sessions within seconds while live.
+  useEffect(() => {
+    if (!desktop || !state?.started) return;
+    const t = setInterval(() => void checkPresentationSession(false), 5000);
+    return () => clearInterval(t);
+  }, [desktop, state?.started, checkPresentationSession]);
 
   // Auto-play: advance automatically while enabled and not on the last slide.
   useEffect(() => {
@@ -289,9 +345,19 @@ export function PresentationPage() {
             </CardHeader>
             <CardContent className="space-y-3">
               {!started ? (
-                <Button className="w-full" size="lg" onClick={start} disabled={busy !== null || !state?.loaded}>
-                  {busy === 'start' && <Spinner />} <Play /> Mulai tayang ke web &amp; stage monitor
-                </Button>
+                <>
+                  <Button className="w-full" size="lg" onClick={start} disabled={busy !== null || !state?.loaded}>
+                    {busy === 'start' && <Spinner />} <Play /> Mulai tayang ke web &amp; stage monitor
+                  </Button>
+                  <Button
+                    className="w-full"
+                    variant="outline"
+                    onClick={() => void checkPresentationSession(true)}
+                    disabled={busy !== null}
+                  >
+                    {busy === 'refresh' ? <Spinner /> : <RefreshCw />} Muat ulang / periksa sesi live
+                  </Button>
+                </>
               ) : (
                 <>
                   <div className="flex items-center gap-2" role="status">
@@ -315,6 +381,14 @@ export function PresentationPage() {
                       {autoPlay ? <Pause /> : <Play />} {autoPlay ? 'Jeda' : 'Putar'}
                     </Button>
                   </div>
+                  <Button
+                    variant="outline"
+                    className="w-full"
+                    onClick={() => void checkPresentationSession(true)}
+                    disabled={busy !== null}
+                  >
+                    {busy === 'refresh' ? <Spinner /> : <RefreshCw />} Muat ulang sesi
+                  </Button>
                   <Button variant="destructive" className="w-full" onClick={() => setEndOpen(true)}>
                     <Square /> Akhiri presentasi
                   </Button>

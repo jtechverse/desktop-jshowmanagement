@@ -38,6 +38,12 @@ export function normalizeServerEndpoint(input: string): ServerEndpoint | null {
   }
 }
 
+/** Loopback hosts are never a valid LAN server target for the desktop client. */
+export function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase();
+  return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '[::1]' || h.startsWith('127.');
+}
+
 export function getConfiguredServerOrigin(): string | null {
   try {
     const raw = window.localStorage.getItem(SERVER_URL_STORAGE_KEY);

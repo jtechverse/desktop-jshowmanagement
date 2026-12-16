@@ -1,4 +1,4 @@
-import { Server } from 'lucide-react';
+import { Radar, Server } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -8,6 +8,7 @@ import {
   applyServerEndpoint,
   DEFAULT_API_BASE_URL,
   getConfiguredServerOrigin,
+  isLoopbackHost,
   normalizeServerEndpoint,
 } from '@/lib/api';
 import { clearDesktopSessionSafe } from '@/lib/desktopAuth';
@@ -49,7 +50,39 @@ export function DesktopServerSettings({
 
   if (!isDesktopApp()) return null;
 
+  const discover = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const fn = window.go?.main?.App?.DiscoverLocalServers;
+      if (!fn) throw new Error('unsupported');
+      const list = await fn();
+      const first = list?.[0];
+      if (!first) {
+        setError('Tidak ada server lokal yang terdeteksi di jaringan ini. Pastikan SERVER JSHOWMANAGEMENT LOKAL sedang berjalan, lalu coba lagi.');
+        return;
+      }
+      const origin = `http://${first.ip}:${first.webPort}`;
+      setValue(origin);
+      toast.success(`Server lokal terdeteksi di ${origin} — tekan “Pakai server lokal ini” untuk menggunakannya.`);
+    } catch {
+      setError('Deteksi otomatis tidak tersedia di versi desktop ini. Isi IP/port secara manual ya.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const switchTo = async (nextOrigin: string | null) => {
+    if (nextOrigin) {
+      try {
+        if (isLoopbackHost(new URL(nextOrigin).hostname)) {
+          setError('Tidak boleh menggunakan localhost. Gunakan IP LAN perangkat yang menjalankan server lokal (mis. 192.168.1.20).');
+          return;
+        }
+      } catch {
+        // Normalized origins always parse; ignore defensive check failures.
+      }
+    }
     if (nextOrigin === currentOrigin) {
       toast.info(nextOrigin ? 'Kamu sudah memakai server lokal ini.' : 'Kamu sudah memakai server utama.');
       return;
@@ -128,6 +161,9 @@ export function DesktopServerSettings({
         </Button>
         <Button type="button" variant="secondary" size="sm" disabled={busy || !currentOrigin} onClick={() => void switchTo(null)}>
           Kembali ke server utama
+        </Button>
+        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void discover()}>
+          <Radar /> Deteksi otomatis
         </Button>
       </div>
     </div>

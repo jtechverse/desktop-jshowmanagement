@@ -51,6 +51,7 @@ export function ShowtimePage() {
   // Hook order matters: this MUST stay above every conditional return
   // (the `if (loading)` skeleton below) or React throws a hooks invariant.
   const authIsAdmin = useAuthStore((s) => s.user?.isAdmin);
+  const currentUserId = useAuthStore((s) => s.user?.id);
   const [detail, setDetail] = useState<RundownDetail | null>(null);
   const [snapshot, setSnapshot] = useState<SessionSnapshot | null>(null);
   const [receivedAt, setReceivedAt] = useState(() => Date.now());
@@ -69,6 +70,8 @@ export function ShowtimePage() {
   const [resolumeState, setResolumeState] = useState<ResolumeStateInfo | null>(null);
   const [prodDraft, setProdDraft] = useState('');
   const [techDraft, setTechDraft] = useState('');
+  const [readyUserIds, setReadyUserIds] = useState<number[]>([]);
+  const [readySegmentIndex, setReadySegmentIndex] = useState<number | null>(null);
   const prodFocusedRef = useRef(false);
   const techFocusedRef = useRef(false);
   const [presCurrent, setPresCurrent] = useState<PresentationCurrent | null>(null);
@@ -77,6 +80,11 @@ export function ShowtimePage() {
   const presFrameUrlRef = useRef<string | null>(null);
   const syncRef = useRef<{ snapshot: SessionSnapshot | null; receivedAt: number }>({ snapshot: null, receivedAt: Date.now() });
   syncRef.current = { snapshot, receivedAt };
+  const detailRef = useRef<RundownDetail | null>(null);
+  detailRef.current = detail;
+  const currentUserIdRef = useRef<number | undefined>(undefined);
+  currentUserIdRef.current = currentUserId;
+  const prevSegIdxRef = useRef<number | null>(null);
   const [creatingOutput, setCreatingOutput] = useState(false);
   const joinedSessionRef = useRef<string | null>(null);
 
@@ -159,12 +167,23 @@ export function ShowtimePage() {
       );
       navigate(`/app/rundowns/${rundownId}/report`);
     };
+    const onCrewReady = (p: { userId?: number }) => {
+      if (!p?.userId) return;
+      setReadyUserIds((prev) => (prev.includes(p.userId!) ? prev : [...prev, p.userId!]));
+      const d = detailRef.current;
+      const isManager = d?.myRole === 'owner' || d?.myRole === 'manager';
+      if (isManager && p.userId !== currentUserIdRef.current) {
+        const label = d?.crew?.find((c) => c.userId === p.userId)?.email ?? 'Seorang kru';
+        toast.success(`${label} siap untuk segmen ini`);
+      }
+    };
     socket.on('connect', join);
     socket.on('session:update', onSnapshot);
     socket.on('segment:start', onSnapshot);
     socket.on('session:finished', onFinished);
     socket.on('session:cancelled', onFinished);
     socket.on('session:hold-limit', onHoldLimit);
+    socket.on('crew:ready', onCrewReady);
     if (socket.connected) join();
     return () => {
       socket.off('connect', join);
@@ -173,10 +192,22 @@ export function ShowtimePage() {
       socket.off('session:finished', onFinished);
       socket.off('session:cancelled', onFinished);
       socket.off('session:hold-limit', onHoldLimit);
+      socket.off('crew:ready', onCrewReady);
     };
     // Re-join only when the target session changes, not on every snapshot.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshot?.id, snapshot?.status, applySnapshot]);
+
+  // Ready signals belong to one segment: reset when the show advances.
+  useEffect(() => {
+    const idx = snapshot?.currentSegmentIndex;
+    if (idx === undefined) return;
+    if (prevSegIdxRef.current !== null && prevSegIdxRef.current !== idx) {
+      setReadyUserIds([]);
+      setReadySegmentIndex(null);
+    }
+    prevSegIdxRef.current = idx;
+  }, [snapshot?.currentSegmentIndex]);
 
   // Live notes drafts: follow the current segment, but never clobber text
   // the manager is typing right now.
@@ -421,9 +452,24 @@ export function ShowtimePage() {
   const doReady = () =>
     void (async () => {
       setBusy('ready');
+      const markSelf = () => {
+        const idx = syncRef.current.snapshot?.currentSegmentIndex;
+        setReadySegmentIndex(idx ?? null);
+        if (currentUserIdRef.current) {
+          setReadyUserIds((prev) =>
+            prev.includes(currentUserIdRef.current!) ? prev : [...prev, currentUserIdRef.current!],
+          );
+        }
+        toast.success('Tanda siap terkirim ke controller');
+      };
       try {
-        const ack = await emitAck('segment:ready', {}, 20_000);
-        if (ack.ok) toast.success('Tanda siap terkirim ke controller');
+        // REST-first (same reliability pattern as hold/next): the socket
+        // ack is only a fallback when the REST call cannot be made.
+        await api.post(`/rundowns/${rundownId}/session/ready`, {});
+        markSelf();
+      } catch {
+        const ack = await emitAck('segment:ready', {}, 5_000);
+        if (ack.ok) markSelf();
         else toast.error(ack.error ?? 'Gagal mengirim tanda siap.');
       } finally {
         setBusy(null);
@@ -765,9 +811,15 @@ export function ShowtimePage() {
               </Button>
             </div>
           ) : isCrew && snapshot.status === 'running' ? (
-            <Button size="lg" variant="secondary" disabled={busy !== null} onClick={doReady}>
-              {busy === 'ready' ? <Spinner /> : <Check />} Saya siap untuk segmen ini
-            </Button>
+            readySegmentIndex === snapshot.currentSegmentIndex ? (
+              <Button size="lg" variant="secondary" disabled>
+                <Check /> Sudah siap untuk segmen ini
+              </Button>
+            ) : (
+              <Button size="lg" variant="secondary" disabled={busy !== null} onClick={doReady}>
+                {busy === 'ready' ? <Spinner /> : <Check />} Saya siap untuk segmen ini
+              </Button>
+            )
           ) : isPlatformAdmin && snapshot.status === 'running' ? (
             <Button variant="destructive" size="lg" disabled={busy !== null} onClick={() => setStopOpen(true)}>
               <Square /> Akhiri sesi (admin)
@@ -795,6 +847,16 @@ export function ShowtimePage() {
 
           {canControl && snapshot.status === 'running' && (
             <div className="space-y-3">
+              {readyUserIds.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-success/40 bg-success/10 px-3.5 py-2.5 text-sm" role="status">
+                  <span className="font-semibold text-success">Kru siap segmen ini:</span>
+                  {readyUserIds.map((uid) => (
+                    <Badge key={uid} variant="success">
+                      {detail?.crew?.find((c) => c.userId === uid)?.email ?? `Kru #${uid}`}
+                    </Badge>
+                  ))}
+                </div>
+              )}
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5 rounded-xl border border-border bg-background/40 p-3.5">
                   <Label htmlFor="live-prod-notes">Catatan produksi (live)</Label>
@@ -883,6 +945,12 @@ export function ShowtimePage() {
                   Merah menyala = aktif di Resolume Arena. Hijau berpendar pelan = nonaktif. Status mengikuti
                   kondisi komposisi di Arena secara realtime (desktop membaca opacity/volume komposisi).
                   {resolumeState?.pending ? ' Perintah terakhir sedang dikirim ke desktop…' : ''}
+                  {resolumeState?.desktopSeenAt &&
+                  Date.now() - new Date(resolumeState.desktopSeenAt).getTime() > 8000
+                    ? ' Desktop operator belum terhubung — buka sesi ini di aplikasi desktop (yang terhubung ke Resolume) agar tombol berfungsi.'
+                    : !resolumeState?.desktopSeenAt
+                      ? ' Desktop operator belum terhubung — buka sesi ini di aplikasi desktop (yang terhubung ke Resolume) agar tombol berfungsi.'
+                      : ''}
                 </p>
               </div>
             </div>

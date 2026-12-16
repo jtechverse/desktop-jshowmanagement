@@ -47,6 +47,10 @@ interface WailsDesktopApp {
   InstallDesktopUpdate?: (info: unknown) => Promise<void>;
   // Native toast notification from the system tray (desktop only).
   ShowBroadcastNotification?: (title: string, message: string) => Promise<void>;
+  // Discover SERVER JSHOWMANAGEMENT LOKAL beacons on the LAN (desktop only).
+  DiscoverLocalServers?: () => Promise<import('@/lib/platform').LocalServerBeacon[]>;
+  // Open a URL in the system browser instead of navigating the WebView.
+  OpenExternalURL?: (url: string) => Promise<void>;
 }
 
 interface Window {

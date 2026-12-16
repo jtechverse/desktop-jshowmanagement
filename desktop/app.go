@@ -33,6 +33,7 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	go a.resolume.run()
 	go a.resolume.runFeedbackListener()
+	startLocalDiscovery()
 }
 
 // AppInfo is returned to the frontend (Account page shows it when running

@@ -161,6 +161,7 @@ export interface ResolumeStateInfo {
   desiredMasterMute: boolean | null;
   pending: boolean;
   updatedAt: string | null;
+  desktopSeenAt: string | null;
 }
 
 export type PresentationMode = 'rundown' | 'presentation' | 'pip';

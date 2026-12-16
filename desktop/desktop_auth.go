@@ -399,6 +399,23 @@ func (a *App) RestoreDesktopSession(apiBase string) (map[string]any, error) {
 	return payload, err
 }
 
+// sameLocalServerFamily reports whether both API bases live on private /
+// loopback IP hosts. A local server instance whose LAN IP changed is the
+// SAME backend (same DB, same JWT secret) at a new address: its stored
+// refresh cookie remains valid when presented to the new address. Any
+// public-host pairing (e.g. production) is never treated as family.
+func sameLocalServerFamily(a, b string) bool {
+	hostIsLocalIP := func(raw string) bool {
+		u, err := url.Parse(strings.TrimRight(strings.TrimSpace(raw), "/"))
+		if err != nil {
+			return false
+		}
+		ip := net.ParseIP(u.Hostname())
+		return ip != nil && (ip.IsPrivate() || ip.IsLoopback())
+	}
+	return hostIsLocalIP(a) && hostIsLocalIP(b)
+}
+
 func (m *desktopAuthManager) restoreSessionOnce(apiBase string) (map[string]any, error) {
 	expected := strings.TrimRight(strings.TrimSpace(apiBase), "/")
 	for attempt := 0; attempt < 2; attempt++ {
@@ -406,10 +423,16 @@ func (m *desktopAuthManager) restoreSessionOnce(apiBase string) (map[string]any,
 		if !ok {
 			return nil, nil
 		}
-		if expected != "" && strings.TrimRight(strings.TrimSpace(saved.APIBase), "/") != expected {
-			return nil, nil // Session belongs to another server — never present it here.
+		refreshBase := strings.TrimRight(strings.TrimSpace(saved.APIBase), "/")
+		if expected != "" && refreshBase != expected {
+			if !sameLocalServerFamily(saved.APIBase, expected) {
+				return nil, nil // Session belongs to another server — never present it here.
+			}
+			// Same local instance at its new LAN address: refresh against
+			// the reachable address and re-persist the session there.
+			refreshBase = expected
 		}
-		req, err := http.NewRequest(http.MethodPost, strings.TrimRight(saved.APIBase, "/")+"/auth/refresh", bytes.NewReader([]byte("{}")))
+		req, err := http.NewRequest(http.MethodPost, refreshBase+"/auth/refresh", bytes.NewReader([]byte("{}")))
 		if err != nil {
 			return nil, err
 		}
@@ -439,7 +462,7 @@ func (m *desktopAuthManager) restoreSessionOnce(apiBase string) (map[string]any,
 			return nil, nil
 		}
 		if pair != "" {
-			m.persistSessionLocked(pair, saved.APIBase)
+			m.persistSessionLocked(pair, refreshBase)
 		}
 		var payload map[string]any
 		if err := json.Unmarshal(respBody, &payload); err != nil {
