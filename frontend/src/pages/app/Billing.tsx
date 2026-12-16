@@ -238,6 +238,46 @@ export function BillingPage() {
   const paidPlans = plans.filter((p) => p.priceIdr > 0);
   const selected = plans.find((p) => p.code === selectedCode) ?? paidPlans[0];
   const isPaidNow = transaction?.status === 'paid';
+  const isLocalInstance = me?.plan.code === 'local';
+
+  if (isLocalInstance && me) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h1 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">Langganan</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Instance ini adalah SERVER JSHOWMANAGEMENT LOKAL — tidak ada langganan atau pembayaran di sini.
+          </p>
+        </div>
+        <Card>
+          <CardContent className="space-y-4 pt-6">
+            <p className="flex flex-wrap items-center gap-2 font-display text-lg font-bold">
+              {me.plan.name} <Badge variant="success">Tanpa batas</Badge>
+            </p>
+            <p className="text-sm leading-relaxed text-muted-foreground">
+              Setiap akun di server lokal ini langsung mendapat semua batas terbuka penuh: rundown, kru per
+              rundown, layar monitor, dan waktu HOLD tanpa batas. Akun dibuat oleh pemegang aplikasi server lokal —
+              tidak ada yang perlu dibeli atau diperpanjang per akun.
+            </p>
+            <div className="grid gap-3 text-sm sm:grid-cols-3">
+              <div className="rounded-xl border border-border px-4 py-3">
+                <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Pemakaian rundown</p>
+                <p className="mt-1 font-medium">{me.usage.rundowns} / ∞</p>
+              </div>
+              <div className="rounded-xl border border-border px-4 py-3">
+                <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Kru per rundown</p>
+                <p className="mt-1 font-medium">∞</p>
+              </div>
+              <div className="rounded-xl border border-border px-4 py-3">
+                <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Monitor &amp; HOLD</p>
+                <p className="mt-1 font-medium">∞ · ∞</p>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
