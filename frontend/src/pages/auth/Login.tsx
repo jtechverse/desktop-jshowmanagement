@@ -55,7 +55,7 @@ export function LoginPage() {
       </div>
       {customServerOrigin ? (
         <p className="mb-5 rounded-xl border border-border bg-surface/60 px-3.5 py-2.5 text-sm text-muted-foreground" role="status">
-          Mode server lokal: masuk dengan email &amp; kata sandi akun yang dibuat pemegang SERVER JSHOWMANAGEMENT LOKAL.
+          Mode server lokal: masuk dengan email/username &amp; kata sandi akun yang dibuat pemegang SERVER JSHOWMANAGEMENT LOKAL.
         </p>
       ) : (
         <>
@@ -67,8 +67,8 @@ export function LoginPage() {
       )}
       <form onSubmit={submit} className="space-y-4" noValidate>
         <div className="space-y-2">
-          <Label htmlFor="email">Email</Label>
-          <Input id="email" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="nama@email.com" />
+          <Label htmlFor="email">Email atau username</Label>
+          <Input id="email" type="text" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="nama@email.com atau username" />
         </div>
         <div className="space-y-2">
           <div className="flex items-center justify-between">

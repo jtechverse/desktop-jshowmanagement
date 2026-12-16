@@ -77,7 +77,7 @@ export function DesktopServerSettings({
       onApplied?.(nextOrigin);
       toast.success(
         nextOrigin
-          ? 'Aplikasi sekarang terhubung ke server lokal. Masuk dengan akun yang dibuat pemegang server lokal.'
+          ? 'Aplikasi sekarang terhubung ke server lokal. Masuk dengan email/username dan kata sandi akun yang dibuat pemegang server lokal.'
           : 'Aplikasi sekarang terhubung ke server utama JSHOWMANAGEMENT.',
       );
       if (reloadAfterSwitch) window.location.reload();
@@ -96,7 +96,7 @@ export function DesktopServerSettings({
         Saat ini: <b className="text-foreground">{currentOrigin ?? 'Server utama JSHOWMANAGEMENT'}</b>
         {currentOrigin ? ` (${currentOrigin})` : ''}. Isi alamat SERVER JSHOWMANAGEMENT LOKAL di jaringan yang
         sama — contoh <span className="font-mono text-foreground">http://192.168.1.20:4310</span> — lalu masuk
-        dengan email &amp; kata sandi akun yang dibuat pemegang server lokal.
+        dengan email/username &amp; kata sandi akun yang dibuat pemegang server lokal.
       </p>
       <div className="space-y-2">
         <Label htmlFor="desktop-server-url">IP / host + port server lokal</Label>
