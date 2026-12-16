@@ -12,7 +12,7 @@ import {
   normalizeServerEndpoint,
 } from '@/lib/api';
 import { clearDesktopSessionSafe } from '@/lib/desktopAuth';
-import { isDesktopApp } from '@/lib/platform';
+import { useIsDesktopApp } from '@/lib/platform';
 import { resetSocket } from '@/lib/socket';
 import { useAuthStore } from '@/stores/auth';
 
@@ -47,8 +47,9 @@ export function DesktopServerSettings({
   const [value, setValue] = useState(() => getConfiguredServerOrigin() ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const desktopApp = useIsDesktopApp();
 
-  if (!isDesktopApp()) return null;
+  if (!desktopApp) return null;
 
   const discover = async () => {
     setBusy(true);

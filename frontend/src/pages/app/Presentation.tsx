@@ -19,7 +19,7 @@ import { FieldError, Skeleton, Spinner } from '@/components/ui/feedback';
 import { Input, Label } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { api, apiErrorMessage } from '@/lib/api';
-import { isDesktopApp } from '@/lib/platform';
+import { useIsDesktopApp } from '@/lib/platform';
 import {
   endPresentation,
   getPresentationState,
@@ -39,7 +39,7 @@ import type { Rundown } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 export function PresentationPage() {
-  const desktop = isDesktopApp();
+  const desktop = useIsDesktopApp();
   const [rundowns, setRundowns] = useState<Rundown[]>([]);
   const [rundownId, setRundownId] = useState('');
   const [filePath, setFilePath] = useState('');

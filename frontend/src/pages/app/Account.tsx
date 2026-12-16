@@ -10,12 +10,13 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { FieldError, Spinner } from '@/components/ui/feedback';
 import { Input, Label } from '@/components/ui/input';
 import { api, apiErrorMessage } from '@/lib/api';
-import { desktopAppInfo, isDesktopApp } from '@/lib/platform';
+import { desktopAppInfo, useIsDesktopApp } from '@/lib/platform';
 import { checkDesktopUpdate } from '@/lib/update';
 import { useAuthStore } from '@/stores/auth';
 import type { SubscriptionMe } from '@/lib/types';
 
 export function AccountPage() {
+  const desktopApp = useIsDesktopApp();
   const user = useAuthStore((s) => s.user);
   const setSession = useAuthStore((s) => s.setSession);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -205,11 +206,11 @@ export function AccountPage() {
             </CardHeader>
             <CardContent className="space-y-3 text-sm text-muted-foreground">
               <p>
-                {isDesktopApp()
+                {desktopApp
                   ? `Kamu membuka aplikasi desktop JSHOWMANAGEMENT${appInfo ? ` v${appInfo.version} (${appInfo.platform}, Go ${appInfo.goVersion})` : ''}.`
                   : 'Kamu membuka versi web. Aplikasi desktop (Go + Wails) memakai tampilan yang sama persis.'}
               </p>
-              {isDesktopApp() && (
+              {desktopApp && (
                 <Button variant="secondary" size="sm" onClick={() => void handleCheckUpdate()} disabled={checkingUpdate}>
                   <RefreshCw className={checkingUpdate ? 'animate-spin' : undefined} />
                   {checkingUpdate ? 'Memeriksa…' : 'Periksa pembaruan'}

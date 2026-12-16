@@ -27,7 +27,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { api } from '@/lib/api';
 import { cn, initials } from '@/lib/utils';
-import { isDesktopApp } from '@/lib/platform';
+import { useIsDesktopApp } from '@/lib/platform';
 import { connectSocket } from '@/lib/socket';
 import { useAuthStore } from '@/stores/auth';
 import type { SubscriptionMe } from '@/lib/types';
@@ -50,7 +50,8 @@ export function AppLayout() {
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
   const navigate = useNavigate();
-  const navItems = NAV.filter((item) => !item.desktopOnly || isDesktopApp());
+  const desktopApp = useIsDesktopApp();
+  const navItems = NAV.filter((item) => !item.desktopOnly || desktopApp);
   const [sub, setSub] = useState<SubscriptionMe | null>(null);
   const [socketConnected, setSocketConnected] = useState(false);
 

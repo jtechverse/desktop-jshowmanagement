@@ -1,5 +1,69 @@
-export function isDesktopApp(): boolean {
+import { useEffect, useState } from 'react';
+
+export function desktopBindingsPresent(): boolean {
   return typeof window !== 'undefined' && Boolean(window.go?.main?.App);
+}
+
+export function isDesktopApp(): boolean {
+  return desktopBindingsPresent();
+}
+
+const DESKTOP_READY_EVENT = 'jshow:desktop-bindings-ready';
+
+/**
+ * Waits (bounded) for the Wails Go bindings to appear. On some first loads
+ * / reloads the bundle's first render executes before `window.go` is
+ * injected; treating that moment as "web" locked the whole session into
+ * web mode (no desktop-only menus) until a full restart. Boot paths await
+ * this before choosing the desktop or web auth flow.
+ */
+export async function waitForDesktopBindings(timeoutMs = 2000): Promise<boolean> {
+  if (desktopBindingsPresent()) return true;
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const timer = setInterval(() => {
+      if (desktopBindingsPresent()) {
+        clearInterval(timer);
+        window.dispatchEvent(new Event(DESKTOP_READY_EVENT));
+        resolve(true);
+      } else if (Date.now() - start >= timeoutMs) {
+        clearInterval(timer);
+        resolve(false);
+      }
+    }, 50);
+  });
+}
+
+/**
+ * Reactive desktop detection for render paths: flips to true as soon as
+ * the Wails bindings show up, so desktop-only UI (Presentasi menu, server
+ * settings, Resolume controls) appears without needing an app restart.
+ */
+export function useIsDesktopApp(): boolean {
+  const [ready, setReady] = useState<boolean>(() => desktopBindingsPresent());
+  useEffect(() => {
+    if (ready) return;
+    let alive = true;
+    const onReady = () => {
+      if (alive) setReady(true);
+    };
+    window.addEventListener(DESKTOP_READY_EVENT, onReady);
+    const poll = setInterval(() => {
+      if (desktopBindingsPresent()) {
+        setReady(true);
+        window.dispatchEvent(new Event(DESKTOP_READY_EVENT));
+      }
+    }, 100);
+    void waitForDesktopBindings(3000).then((v) => {
+      if (alive && v) setReady(true);
+    });
+    return () => {
+      alive = false;
+      window.removeEventListener(DESKTOP_READY_EVENT, onReady);
+      clearInterval(poll);
+    };
+  }, [ready]);
+  return ready;
 }
 
 /** True on phones/tablets browsers (coarse pointer or mobile UA). */

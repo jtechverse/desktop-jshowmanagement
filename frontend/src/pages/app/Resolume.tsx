@@ -10,7 +10,7 @@ import { Input, Label } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { api, apiErrorMessage } from '@/lib/api';
 import { connectSocket } from '@/lib/socket';
-import { isDesktopApp } from '@/lib/platform';
+import { useIsDesktopApp } from '@/lib/platform';
 import {
   createResolumeMarker,
   deleteResolumeMarker,
@@ -40,7 +40,7 @@ const EMPTY_FORM = {
 };
 
 export function ResolumePage() {
-  const [desktop] = useState(() => isDesktopApp());
+  const desktop = useIsDesktopApp();
   const [rundowns, setRundowns] = useState<Rundown[]>([]);
   const [rundownId, setRundownId] = useState('');
   const [segments, setSegments] = useState<Array<{ id: number; title: string }>>([]);

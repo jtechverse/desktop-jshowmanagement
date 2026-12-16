@@ -7,7 +7,7 @@ import {
   desktopRegister,
   restoreDesktopSessionSafe,
 } from '@/lib/desktopAuth';
-import { isDesktopApp } from '@/lib/platform';
+import { isDesktopApp, waitForDesktopBindings } from '@/lib/platform';
 import { connectSocket, disconnectSocket } from '@/lib/socket';
 import { setAccessToken } from '@/lib/token';
 import type { AuthResponse, User } from '@/lib/types';
@@ -43,7 +43,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   boot: async () => {
     if (get().booted) return;
     // Desktop shell: restore the session persisted by the Go loopback flow.
-    if (isDesktopApp()) {
+    // Await bindings briefly: on a slow first load the bundle can run
+    // before `window.go` is injected, and treating that as web mode stuck
+    // the whole session (menus, login path) in web UI until a restart.
+    const desktopReady = await waitForDesktopBindings(1500);
+    if (desktopReady) {
       const restored = await restoreDesktopSessionSafe();
       if (restored) {
         setAccessToken(restored.accessToken);

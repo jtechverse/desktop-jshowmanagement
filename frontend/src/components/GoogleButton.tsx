@@ -5,11 +5,12 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { API_BASE_URL } from '@/lib/api';
 import { onDesktopAuthComplete, startDesktopGoogleLogin } from '@/lib/desktopAuth';
-import { isDesktopApp } from '@/lib/platform';
+import { useIsDesktopApp } from '@/lib/platform';
 import { useAuthStore } from '@/stores/auth';
 import type { AuthResponse } from '@/lib/types';
 
 export function GoogleButton({ label = 'Lanjutkan dengan Google' }: { label?: string }) {
+  const desktopApp = useIsDesktopApp();
   const navigate = useNavigate();
   const setSession = useAuthStore((s) => s.setSession);
 
@@ -48,7 +49,7 @@ export function GoogleButton({ label = 'Lanjutkan dengan Google' }: { label?: st
     <Button asChild variant="secondary" className="w-full bg-white text-black hover:bg-white/90">
       <a
         href={`${API_BASE_URL}/auth/google`}
-        onClick={isDesktopApp() ? (e) => void handleDesktopLogin(e) : undefined}
+        onClick={desktopApp ? (e) => void handleDesktopLogin(e) : undefined}
       >
         <Chrome className="text-[#4285F4]" />
         {label}
