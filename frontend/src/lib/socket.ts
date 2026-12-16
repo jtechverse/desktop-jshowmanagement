@@ -1,5 +1,5 @@
 import { io, type Socket } from 'socket.io-client';
-import { silentRefresh } from './api';
+import { silentRefresh, SOCKET_URL } from './api';
 import { isDesktopApp } from './platform';
 import { getAccessToken } from './token';
 
@@ -15,7 +15,12 @@ function tokenExpired(token: string): boolean {
   }
 }
 
-export const SOCKET_URL = import.meta.env.VITE_SOCKET_URL ?? window.location.origin;
+// SOCKET_URL is imported live from ./api (deliberately NOT redeclared here):
+// it follows the persisted custom server endpoint, so in the desktop shell
+// the socket connects to the LAN server the REST client uses — never to the
+// wails.localhost asset origin. (A module-local copy pinned the local
+// desktop client to wails.localhost → realtime permanently disconnected,
+// masked only by REST fallbacks.)
 
 let socket: Socket | null = null;
 

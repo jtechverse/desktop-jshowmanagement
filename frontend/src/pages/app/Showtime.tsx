@@ -650,6 +650,22 @@ export function ShowtimePage() {
             {resolumeStatusText}
           </Badge>
         )}
+        {canControl && (
+          <Button
+            type="button"
+            size="sm"
+            variant={detail?.autoNextEnabled ? 'default' : 'outline'}
+            disabled={busy !== null}
+            onClick={() => void toggleAutoNext()}
+            aria-pressed={!!detail?.autoNextEnabled}
+            title="Majukan segmen otomatis saat timer segmen habis (tidak saat HOLD, tidak di segmen terakhir)"
+          >
+            <Timer /> Auto-next
+            <Badge variant={detail?.autoNextEnabled ? 'success' : 'secondary'}>
+              {detail?.autoNextEnabled ? 'Aktif' : 'Nonaktif'}
+            </Badge>
+          </Button>
+        )}
         <Button asChild variant="outline" size="sm">
           <Link to={`/app/rundowns/${rundownId}/prompter`}>
             <ScrollText /> Prompter
@@ -971,28 +987,6 @@ export function ShowtimePage() {
                     : !resolumeState?.desktopSeenAt
                       ? ' Desktop operator belum terhubung — buka sesi ini di aplikasi desktop (yang terhubung ke Resolume) agar tombol berfungsi.'
                       : ''}
-                </p>
-              </div>
-
-              <div className="space-y-2 rounded-xl border border-border bg-background/40 p-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <p className="flex items-center gap-2 text-sm font-semibold">
-                    <Timer className="h-4 w-4 text-primary" /> Auto-next segmen
-                  </p>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={detail?.autoNextEnabled ? 'default' : 'outline'}
-                    disabled={busy !== null}
-                    onClick={() => void toggleAutoNext()}
-                    aria-pressed={!!detail?.autoNextEnabled}
-                  >
-                    {detail?.autoNextEnabled ? <Check /> : <Play />} {detail?.autoNextEnabled ? 'Aktif' : 'Nonaktif'}
-                  </Button>
-                </div>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  Saat aktif, show manager otomatis maju ke segmen berikutnya ketika timer segmen berjalan habis
-                  (tidak berlaku saat HOLD dan tidak di segmen terakhir).
                 </p>
               </div>
             </div>

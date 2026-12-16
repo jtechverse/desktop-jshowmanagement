@@ -67,9 +67,12 @@ export default function App() {
   }, [boot]);
 
   return (
-    // Keyed by pathname: navigating away resets a tripped boundary instead
-    // of leaving the recovery screen stuck over a healthy route.
-    <ErrorBoundary key={location.pathname}>
+    // Outer safety net only (no pathname key): the layout subtree must NOT
+    // remount on navigation (that reset sidebar state — plan fetch, socket
+    // listeners — causing visible blinking). Page-level crashes are caught
+    // by the pathname-keyed boundary around <Outlet /> inside AppLayout,
+    // which keeps the navigating-away reset behavior where it matters.
+    <ErrorBoundary>
       <MobileFullscreenButton />
       <Routes>
         <Route element={<PublicLayout />}>

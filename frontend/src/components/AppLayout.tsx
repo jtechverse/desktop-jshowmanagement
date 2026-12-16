@@ -10,9 +10,10 @@ import {
   UserRound,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Brand } from '@/components/Brand';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { BroadcastCenter } from '@/components/BroadcastCenter';
 import { DesktopUpdateBanner } from '@/components/DesktopUpdateBanner';
 import { BannerToasts } from '@/components/BannerToasts';
@@ -51,6 +52,7 @@ export function AppLayout() {
   const logout = useAuthStore((s) => s.logout);
   const navigate = useNavigate();
   const desktopApp = useIsDesktopApp();
+  const location = useLocation();
   const navItems = NAV.filter((item) => !item.desktopOnly || desktopApp);
   const [sub, setSub] = useState<SubscriptionMe | null>(null);
   const [socketConnected, setSocketConnected] = useState(false);
@@ -211,19 +213,25 @@ export function AppLayout() {
           </div>
           <BroadcastCenter />
           <DesktopUpdateBanner />
-          <Outlet
-            context={{
-              refreshSubscription: async () => {
-                try {
-                  const r = await api.get<SubscriptionMe>('/billing/subscription/me');
-                  setSub(r.data);
-                  return r.data;
-                } catch {
-                  return null;
-                }
-              },
-            }}
-          />
+          {/* Keyed by pathname so a crashed page resets on navigation,
+              while this layout (sidebar, plan state, socket listeners)
+              stays mounted — remounting it per navigation made the
+              sidebar plan/upgrade UI blink on every page change. */}
+          <ErrorBoundary key={location.pathname}>
+            <Outlet
+              context={{
+                refreshSubscription: async () => {
+                  try {
+                    const r = await api.get<SubscriptionMe>('/billing/subscription/me');
+                    setSub(r.data);
+                    return r.data;
+                  } catch {
+                    return null;
+                  }
+                },
+              }}
+            />
+          </ErrorBoundary>
         </div>
       </main>
       <BannerToasts />

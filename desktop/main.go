@@ -30,7 +30,8 @@ func main() {
 		MinWidth:  1024,
 		MinHeight: 640,
 		AssetServer: &assetserver.Options{
-			Assets: assets,
+			Assets:     assets,
+			Middleware: assetMiddleware(assets),
 		},
 		BackgroundColour: options.NewRGB(15, 15, 16),
 		HideWindowOnClose: true,
