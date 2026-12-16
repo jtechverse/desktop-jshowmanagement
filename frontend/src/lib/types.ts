@@ -65,6 +65,7 @@ export interface Rundown {
   title: string;
   scheduledStartAt: string | null;
   warningThresholdSec: number;
+  autoNextEnabled: boolean;
   createdAt: string | null;
   updatedAt: string | null;
   myRole?: Role;

@@ -56,6 +56,24 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         return;
       }
     }
+    // Late-binding safety net: if the Wails bindings showed up after the
+    // bounded wait above (slow first load), the desktop session restore was
+    // skipped and this launch would fall into web mode (web login UI inside
+    // the desktop shell, ephemeral cookie-jar session). Retry the restore
+    // once shortly after boot; adopt it only if nobody signed in meanwhile.
+    if (!desktopReady) {
+      setTimeout(() => {
+        if (get().user || !isDesktopApp()) return;
+        void restoreDesktopSessionSafe()
+          .then((restored) => {
+            if (!restored || get().user) return;
+            setAccessToken(restored.accessToken);
+            set({ user: restored.user, booted: true });
+            connectSocket();
+          })
+          .catch(() => {});
+      }, 3000);
+    }
     const token = await silentRefresh();
     if (token) {
       try {
