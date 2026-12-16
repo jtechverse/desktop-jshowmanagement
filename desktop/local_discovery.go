@@ -159,7 +159,15 @@ func discoveryBroadcastTargets() []*net.UDPAddr {
 // launcher on the same machine), it falls back to a parallel HTTP probe
 // scan of the local subnets against the well-known local-server identity
 // endpoint — the HTTP ports are the ones already reachable for the web UI.
+var discoverMu sync.Mutex
+
 func (a *App) DiscoverLocalServers() []LocalServerBeacon {
+	if !discoverMu.TryLock() {
+		// A scan/query cycle is already running (auto-switch ticks must
+		// not stack multi-second subnet scans).
+		return discovery.fresh()
+	}
+	defer discoverMu.Unlock()
 	startLocalDiscovery()
 
 	if conn, err := net.ListenPacket("udp", ":0"); err == nil {
@@ -291,7 +299,7 @@ func (d *localDiscoveryState) scanHTTP() {
 	}()
 
 	now := time.Now().Format(time.RFC3339)
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(6 * time.Second)
 	for {
 		select {
 		case h, ok := <-results:
