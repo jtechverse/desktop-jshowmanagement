@@ -2,7 +2,84 @@ import axios, { type AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import { getAccessToken, setAccessToken } from './token';
 import type { ApiErrorBody } from './types';
 
-export const API_BASE_URL = import.meta.env.VITE_API_URL ?? '/api';
+export const DEFAULT_API_BASE_URL = import.meta.env.VITE_API_URL ?? '/api';
+export let DEFAULT_SOCKET_URL = import.meta.env.VITE_SOCKET_URL ?? new URL('/api', window.location.origin).origin;
+
+/**
+ * Desktop-only custom server endpoint (SERVER JSHOWMANAGEMENT LOKAL).
+ * The regular desktop app points at the production platform baked in at
+ * build time; a user may instead point it at a local server instance by
+ * host/IP + port (with or without scheme, with or without a trailing
+ * `/api`). The choice is persisted in localStorage and wins over the
+ * baked-in default for REST, Socket.IO, presentations, and Resolume —
+ * the desktop OTA channel deliberately stays on the production default.
+ */
+export const SERVER_URL_STORAGE_KEY = 'jshowmanagement.serverUrl';
+
+export interface ServerEndpoint {
+  /** Origin only, e.g. http://192.168.1.20:4310 */
+  origin: string;
+  /** REST base under that origin, e.g. http://192.168.1.20:4310/api */
+  apiBase: string;
+}
+
+/** Accepts `192.168.1.20:4311`, `http://192.168.1.20:4310`, `…:4311/api`, dst. */
+export function normalizeServerEndpoint(input: string): ServerEndpoint | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  try {
+    const url = new URL(withScheme);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    if (!url.hostname) return null;
+    return { origin: url.origin, apiBase: `${url.origin}/api` };
+  } catch {
+    return null;
+  }
+}
+
+export function getConfiguredServerOrigin(): string | null {
+  try {
+    const raw = window.localStorage.getItem(SERVER_URL_STORAGE_KEY);
+    if (!raw) return null;
+    const normalized = normalizeServerEndpoint(raw);
+    if (!normalized) {
+      window.localStorage.removeItem(SERVER_URL_STORAGE_KEY);
+      return null;
+    }
+    return normalized.origin;
+  } catch {
+    return null;
+  }
+}
+
+const initialServerOrigin = getConfiguredServerOrigin();
+export let API_BASE_URL = initialServerOrigin ? `${initialServerOrigin}/api` : DEFAULT_API_BASE_URL;
+export let SOCKET_URL = initialServerOrigin ?? DEFAULT_SOCKET_URL;
+
+/**
+ * Switches REST + socket endpoints live (callers reset the socket and
+ * clear any session belonging to the previous server first). Pass null
+ * to return to the baked-in production default.
+ */
+export function applyServerEndpoint(origin: string | null): void {
+  const normalized = origin ? normalizeServerEndpoint(origin) : null;
+  try {
+    if (normalized) window.localStorage.setItem(SERVER_URL_STORAGE_KEY, normalized.origin);
+    else window.localStorage.removeItem(SERVER_URL_STORAGE_KEY);
+  } catch {
+    // Storage unavailable (private mode): the switch lasts this session only.
+  }
+  API_BASE_URL = normalized?.apiBase ?? DEFAULT_API_BASE_URL;
+  SOCKET_URL = normalized?.origin ?? DEFAULT_SOCKET_URL;
+  api.defaults.baseURL = API_BASE_URL;
+  refreshClient.defaults.baseURL = API_BASE_URL;
+}
+
+/** Desktop OTA always comes from the production platform, even on a local server. */
+export function getDesktopUpdateApiBase(): string {
+  return getConfiguredServerOrigin() ? DEFAULT_API_BASE_URL : API_BASE_URL;
+}
 
 /** Plain client for the refresh call (must never recurse into the interceptor). */
 const refreshClient = axios.create({

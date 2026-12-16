@@ -68,7 +68,7 @@ export function clearDesktopSessionSafe(): void {
 export async function restoreDesktopSessionSafe(): Promise<AuthResponse | null> {
   if (!isDesktopApp()) return null;
   try {
-    const restored = (await window.go?.main?.App?.RestoreDesktopSession?.()) as AuthResponse | null;
+    const restored = (await window.go?.main?.App?.RestoreDesktopSession?.(API_BASE_URL)) as AuthResponse | null;
     if (restored?.accessToken && restored.user) return restored;
     return null;
   } catch {

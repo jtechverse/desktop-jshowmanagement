@@ -59,7 +59,7 @@ func TestDesktopCallbackExchangesCodeAndPersistsSession(t *testing.T) {
 		t.Fatalf("persisted session should be DPAPI-encrypted, got: %s", data)
 	}
 
-	restored, err := app.RestoreDesktopSession()
+	restored, err := app.RestoreDesktopSession(backend.URL + "/api")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestDesktopEmailLoginPersistsSessionAndLogoutClears(t *testing.T) {
 		t.Fatalf("persisted session should be DPAPI-encrypted, got: %s", data)
 	}
 
-	restored, err := app.RestoreDesktopSession()
+	restored, err := app.RestoreDesktopSession(backend.URL + "/api")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestRestoreDesktopSessionSingleFlight(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			results[i], errs[i] = app.RestoreDesktopSession()
+			results[i], errs[i] = app.RestoreDesktopSession(backend.URL + "/api")
 		}(i)
 	}
 	close(start)
@@ -214,7 +214,7 @@ func TestRestoreDesktopSessionRetriesWhenFileCookieRotated(t *testing.T) {
 	m.persistSessionLocked("jsm_refresh=cookie-one", srvURL+"/api")
 	app := &App{desktopAuth: m}
 
-	restored, err := app.RestoreDesktopSession()
+	restored, err := app.RestoreDesktopSession(backend.URL + "/api")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,6 +223,36 @@ func TestRestoreDesktopSessionRetriesWhenFileCookieRotated(t *testing.T) {
 	}
 	if _, err := os.Stat(m.sessionPath); err != nil {
 		t.Fatalf("session file must survive a rotated-cookie retry: %v", err)
+	}
+}
+
+func TestRestoreDesktopSessionIgnoresOtherServerSession(t *testing.T) {
+	var refreshHits atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refreshHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"user":{"id":9,"email":"google.user@test.dev"},"accessToken":"acc-2"}`)
+	}))
+	defer backend.Close()
+
+	m := newDesktopAuthManager()
+	m.sessionPath = filepath.Join(t.TempDir(), "desktop-session.json")
+	// Session belongs to production, but the app currently points at a local server.
+	m.persistSessionLocked("jsm_refresh=prod-cookie", "https://api.jshow.my.id/api")
+	app := &App{desktopAuth: m}
+
+	restored, err := app.RestoreDesktopSession(backend.URL + "/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored != nil {
+		t.Fatalf("other-server session must not restore, got %v", restored)
+	}
+	if refreshHits.Load() != 0 {
+		t.Fatalf("no refresh may be attempted against the wrong server, hits=%d", refreshHits.Load())
+	}
+	if _, err := os.Stat(m.sessionPath); err != nil {
+		t.Fatalf("other-server session file must be left untouched: %v", err)
 	}
 }
 

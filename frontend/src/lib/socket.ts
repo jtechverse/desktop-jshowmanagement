@@ -68,6 +68,12 @@ export function disconnectSocket(): void {
   socket?.disconnect();
 }
 
+/** Drops the current socket entirely so the next connection re-reads SOCKET_URL (server switch). */
+export function resetSocket(): void {
+  socket?.disconnect();
+  socket = null;
+}
+
 export interface Ack<T = any> {
   ok: boolean;
   data?: T;

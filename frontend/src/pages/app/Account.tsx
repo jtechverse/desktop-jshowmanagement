@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { DesktopServerSettings } from '@/components/DesktopServerSettings';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -214,6 +215,7 @@ export function AccountPage() {
                   {checkingUpdate ? 'Memeriksa…' : 'Periksa pembaruan'}
                 </Button>
               )}
+              <DesktopServerSettings reloadAfterSwitch />
               <Button variant="destructive" onClick={() => setLogoutAllOpen(true)}>
                 Keluar dari semua perangkat
               </Button>

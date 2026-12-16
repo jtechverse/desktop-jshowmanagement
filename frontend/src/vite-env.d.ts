@@ -41,7 +41,7 @@ interface WailsDesktopApp {
   DesktopLogout?: () => Promise<void>;
   ClearDesktopSession?: () => void;
   StartDesktopGoogleLogin?: (apiBase: string) => Promise<unknown>;
-  RestoreDesktopSession?: () => Promise<unknown>;
+  RestoreDesktopSession?: (apiBase: string) => Promise<unknown>;
   // Auto-update bindings (desktop only). Typed properly in lib/update.ts.
   CheckDesktopUpdate?: (apiBase: string) => Promise<unknown>;
   InstallDesktopUpdate?: (info: unknown) => Promise<void>;

@@ -372,7 +372,11 @@ func (a *App) ClearDesktopSession() {
 	_ = os.Remove(a.desktopAuth.sessionPath)
 }
 
-func (a *App) RestoreDesktopSession() (map[string]any, error) {
+// RestoreDesktopSession resumes the persisted session ONLY when it belongs
+// to the server the frontend is currently pointing at (production vs a
+// SERVER JSHOWMANAGEMENT LOKAL instance). A stored session for another
+// server is left untouched on disk but never presented here.
+func (a *App) RestoreDesktopSession(apiBase string) (map[string]any, error) {
 	m := a.desktopAuth
 	m.mu.Lock()
 	if m.restoreInFlight != nil {
@@ -385,7 +389,7 @@ func (a *App) RestoreDesktopSession() (map[string]any, error) {
 	m.restoreInFlight = call
 	m.mu.Unlock()
 
-	payload, err := m.restoreSessionOnce()
+	payload, err := m.restoreSessionOnce(apiBase)
 
 	m.mu.Lock()
 	call.payload, call.err = payload, err
@@ -395,11 +399,15 @@ func (a *App) RestoreDesktopSession() (map[string]any, error) {
 	return payload, err
 }
 
-func (m *desktopAuthManager) restoreSessionOnce() (map[string]any, error) {
+func (m *desktopAuthManager) restoreSessionOnce(apiBase string) (map[string]any, error) {
+	expected := strings.TrimRight(strings.TrimSpace(apiBase), "/")
 	for attempt := 0; attempt < 2; attempt++ {
 		saved, ok := m.loadSession()
 		if !ok {
 			return nil, nil
+		}
+		if expected != "" && strings.TrimRight(strings.TrimSpace(saved.APIBase), "/") != expected {
+			return nil, nil // Session belongs to another server — never present it here.
 		}
 		req, err := http.NewRequest(http.MethodPost, strings.TrimRight(saved.APIBase, "/")+"/auth/refresh", bytes.NewReader([]byte("{}")))
 		if err != nil {

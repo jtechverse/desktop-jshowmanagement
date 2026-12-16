@@ -9,6 +9,7 @@ import {
   parseTimecode,
   secToMinutesSeconds,
 } from '@/lib/utils';
+import { normalizeServerEndpoint } from '@/lib/api';
 import { RequireAuth } from '@/components/RequireAuth';
 import { useAuthStore } from '@/stores/auth';
 
@@ -35,6 +36,29 @@ describe('time formatting helpers', () => {
     expect(parseTimecode('abc')).toBeNull();
     expect(formatTimecode(3723.5)).toBe('01:02:03.5');
     expect(formatTimecode(150)).toBe('00:02:30');
+  });
+});
+
+describe('local server endpoint normalization', () => {
+  it('accepts bare host:port, full URLs, and trailing /api', () => {
+    expect(normalizeServerEndpoint('192.168.1.20:4310')).toEqual({
+      origin: 'http://192.168.1.20:4310',
+      apiBase: 'http://192.168.1.20:4310/api',
+    });
+    expect(normalizeServerEndpoint('http://192.168.1.20:4311/api')).toEqual({
+      origin: 'http://192.168.1.20:4311',
+      apiBase: 'http://192.168.1.20:4311/api',
+    });
+    expect(normalizeServerEndpoint('  https://server.local:8443/app ')).toEqual({
+      origin: 'https://server.local:8443',
+      apiBase: 'https://server.local:8443/api',
+    });
+  });
+
+  it('rejects empty and non-http inputs', () => {
+    expect(normalizeServerEndpoint('')).toBeNull();
+    expect(normalizeServerEndpoint('ftp://192.168.1.20:4310')).toBeNull();
+    expect(normalizeServerEndpoint('http://')).toBeNull();
   });
 });
 

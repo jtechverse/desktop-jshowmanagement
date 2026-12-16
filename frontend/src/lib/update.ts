@@ -1,4 +1,4 @@
-import { API_BASE_URL } from './api';
+import { getDesktopUpdateApiBase } from './api';
 import { isDesktopApp } from './platform';
 
 /** Bentuk manifest update dari `GET /api/desktop/latest` (backend). */
@@ -27,7 +27,7 @@ export async function checkDesktopUpdate(): Promise<DesktopUpdateInfo | null> {
   if (!isDesktopApp()) return null;
   const fn = window.go?.main?.App?.CheckDesktopUpdate;
   if (!fn) return null;
-  const info = (await fn(API_BASE_URL)) as DesktopUpdateInfo;
+  const info = (await fn(getDesktopUpdateApiBase())) as DesktopUpdateInfo;
   if (info?.updateAvailable) {
     window.dispatchEvent(new CustomEvent<DesktopUpdateInfo>(DESKTOP_UPDATE_EVENT, { detail: info }));
   }
