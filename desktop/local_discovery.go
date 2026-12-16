@@ -78,9 +78,11 @@ func (d *localDiscoveryState) ingest(payload []byte, addr net.Addr) {
 		return
 	}
 	b.LastSeen = time.Now().Format(time.RFC3339)
-	key := b.MachineID + "|" + b.IP
-	if b.MachineID == "" {
-		key = b.IP
+	// One entry per physical server: the same machine heard on two
+	// interfaces (multi-homed host / CI runner) must not double-count.
+	key := "|" + b.IP
+	if b.MachineID != "" {
+		key = "m:" + b.MachineID
 	}
 	d.mu.Lock()
 	d.seen[key] = b
