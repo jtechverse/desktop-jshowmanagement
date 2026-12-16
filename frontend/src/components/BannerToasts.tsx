@@ -111,6 +111,7 @@ export function BannerToasts() {
                 <X className="h-4 w-4" />
               </button>
               <p className="flex items-center gap-1.5 pr-6 text-sm font-bold">
+                <img src="/logo.png" alt="" draggable={false} className="h-5 w-5 shrink-0 rounded-md object-contain" />
                 {b.severity === 'warning' ? (
                   <TriangleAlert className="h-4 w-4 shrink-0 text-warning" />
                 ) : b.severity === 'feature' ? (

@@ -1,3 +1,4 @@
+import { createElement } from 'react';
 import { toast } from 'sonner';
 import { api } from './api';
 import { isDesktopApp } from './platform';
@@ -44,7 +45,16 @@ export function showBroadcast(broadcast: Pick<BroadcastInfo, 'id' | 'title' | 'm
   markSeen(broadcast.id);
   const notify =
     broadcast.level === 'warning' ? toast.warning : broadcast.level === 'success' ? toast.success : toast.info;
-  notify(broadcast.title, { description: broadcast.message, duration: 12_000 });
+  // Every broadcast toast carries this edition's logo (/logo.png is the
+  // platform logo here; the local editions ship their own edition artwork
+  // at the same path).
+  const editionLogo = createElement('img', {
+    src: '/logo.png',
+    alt: '',
+    draggable: false,
+    style: { width: 22, height: 22, borderRadius: 6, objectFit: 'contain' },
+  });
+  notify(broadcast.title, { description: broadcast.message, duration: 12_000, icon: editionLogo });
   if (isDesktopApp()) {
     void window.go?.main?.App?.ShowBroadcastNotification?.(broadcast.title, broadcast.message)?.catch(() => {});
   }
