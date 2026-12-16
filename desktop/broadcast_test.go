@@ -1,49 +1,13 @@
-//go:build windows
-
 package main
 
-import (
-	"os"
-	"strings"
-	"testing"
-)
+import "testing"
 
-func TestBuildBroadcastToastScript(t *testing.T) {
-	s := buildBroadcastToastScript()
-	for _, want := range []string{
-		"param([string]$ExePath",
-		"$Title",
-		"$Message",
-		"NotifyIcon",
-		"ShowBalloonTip",
-		"BalloonTipTitle = $Title",
-		"BalloonTipText = $Message",
-	} {
-		if !strings.Contains(s, want) {
-			t.Errorf("toast script tidak mengandung %q", want)
-		}
-	}
-}
-
-func TestBroadcastScriptPathWritesFile(t *testing.T) {
-	path, err := broadcastScriptPath()
-	if err != nil {
-		t.Fatalf("broadcastScriptPath: %v", err)
-	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(content), "ShowBalloonTip") {
-		t.Fatal("script yang ditulis tidak mengandung ShowBalloonTip")
-	}
-}
-
-func TestShowBroadcastNotificationSpawnsHelper(t *testing.T) {
-	app := NewApp()
-	// Spawns a detached PowerShell balloon tip; on a developer machine this
-	// visibly pops a notification, which is the intended behavior.
+// Without a live Wails frontend context (unit tests, early boot), the
+// notification path must degrade to a no-op instead of panicking — the
+// real send goes through runtime.SendNotification once the shell is up.
+func TestShowBroadcastNotificationWithoutContextIsNoop(t *testing.T) {
+	app := &App{}
 	if err := app.ShowBroadcastNotification("Uji broadcast", "Pesan uji notifikasi tray."); err != nil {
-		t.Fatalf("ShowBroadcastNotification: %v", err)
+		t.Fatalf("ShowBroadcastNotification tanpa konteks harus no-op, err=%v", err)
 	}
 }

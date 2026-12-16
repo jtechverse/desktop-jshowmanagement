@@ -29,6 +29,7 @@ type App struct {
 	broadcastSeen   map[string]bool
 	broadcastToken  string
 	broadcastOnce   sync.Once
+	notifyOnce      sync.Once
 }
 
 func NewApp() *App {
