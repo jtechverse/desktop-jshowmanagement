@@ -82,6 +82,31 @@ export function ShowtimePage() {
   const syncRef = useRef<{ snapshot: SessionSnapshot | null; receivedAt: number }>({ snapshot: null, receivedAt: Date.now() });
   syncRef.current = { snapshot, receivedAt };
   const desktop = useIsDesktopApp();
+  // Ping state/refs/hooks MUST live up here with the other hooks: the
+  // `if (loading)` / `if (rundownGone)` early returns below would
+  // otherwise change the hook count between renders (React error #310
+  // crash caught by the ErrorBoundary on every Showtime load).
+  const [pingOpen, setPingOpen] = useState(false);
+  const [pingOutputs, setPingOutputs] = useState<PingOutputOption[]>([]);
+  const [pingSelected, setPingSelected] = useState<number[]>([]);
+  const [pingMessage, setPingMessage] = useState('');
+  const [pingHolding, setPingHolding] = useState(false);
+  const pingHoldingRef = useRef(false);
+  const pingSelectedRef = useRef<number[]>([]);
+  const pingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pingTimerRef.current) clearInterval(pingTimerRef.current);
+      if (pingHoldingRef.current) {
+        pingHoldingRef.current = false;
+        void api
+          .post(`/rundowns/${rundownId}/outputs/ping`, { outputIds: pingSelectedRef.current, active: false })
+          .catch(() => {});
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const detailRef = useRef<RundownDetail | null>(null);
   detailRef.current = detail;
   const currentUserIdRef = useRef<number | undefined>(undefined);
@@ -535,15 +560,6 @@ export function ShowtimePage() {
     displayMode: string;
     revokedAt: string | null;
   }
-  const [pingOpen, setPingOpen] = useState(false);
-  const [pingOutputs, setPingOutputs] = useState<PingOutputOption[]>([]);
-  const [pingSelected, setPingSelected] = useState<number[]>([]);
-  const [pingMessage, setPingMessage] = useState('');
-  const [pingHolding, setPingHolding] = useState(false);
-  const pingHoldingRef = useRef(false);
-  const pingSelectedRef = useRef<number[]>([]);
-  const pingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
   const applyPingSelected = (ids: number[]) => {
     pingSelectedRef.current = ids;
     setPingSelected(ids);
@@ -602,19 +618,6 @@ export function ShowtimePage() {
         : [...pingSelectedRef.current, id],
     );
   };
-
-  useEffect(() => {
-    return () => {
-      if (pingTimerRef.current) clearInterval(pingTimerRef.current);
-      if (pingHoldingRef.current) {
-        pingHoldingRef.current = false;
-        void api
-          .post(`/rundowns/${rundownId}/outputs/ping`, { outputIds: pingSelectedRef.current, active: false })
-          .catch(() => {});
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const toggleAutoNext = async () => {
     if (!detail) return;

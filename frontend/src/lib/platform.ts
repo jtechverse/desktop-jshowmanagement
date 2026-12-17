@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react';
 
 export function desktopBindingsPresent(): boolean {
-  return typeof window !== 'undefined' && Boolean(window.go?.main?.App);
+  if (typeof window === 'undefined') return false;
+  // Primary: generated Go bindings. Fallback: the Wails runtime object
+  // (injected before bindings register) — covers slow first loads where
+  // the bindings land after the first render.
+  return Boolean(window.go?.main?.App) || Boolean((window as { wails?: unknown }).wails);
 }
 
 export function isDesktopApp(): boolean {
