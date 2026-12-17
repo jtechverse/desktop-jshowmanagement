@@ -202,3 +202,12 @@
   background-clip: text;
   color: transparent;
 }
+
+/* Stage-monitor ping overlay: slow breathing pulse on the warning icon. */
+@keyframes js-ping-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.14); opacity: 0.72; }
+}
+.js-ping-pulse {
+  animation: js-ping-pulse 2.2s ease-in-out infinite;
+}

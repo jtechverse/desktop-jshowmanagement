@@ -4,6 +4,7 @@ import (
 	"embed"
 	"io/fs"
 	"log"
+	"os"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -15,6 +16,9 @@ import (
 var embeddedAssets embed.FS
 
 func main() {
+	if !claimSingleInstance() {
+		os.Exit(0)
+	}
 	app := NewApp()
 	startTray(app)
 

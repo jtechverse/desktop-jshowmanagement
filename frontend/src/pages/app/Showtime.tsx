@@ -12,6 +12,7 @@ import {
   ScrollText,
   SkipForward,
   Square,
+  Siren,
   Timer,
   VolumeX,
 } from 'lucide-react';
@@ -528,6 +529,93 @@ export function ShowtimePage() {
     }
   };
 
+  interface PingOutputOption {
+    id: number;
+    name: string | null;
+    displayMode: string;
+    revokedAt: string | null;
+  }
+  const [pingOpen, setPingOpen] = useState(false);
+  const [pingOutputs, setPingOutputs] = useState<PingOutputOption[]>([]);
+  const [pingSelected, setPingSelected] = useState<number[]>([]);
+  const [pingMessage, setPingMessage] = useState('');
+  const [pingHolding, setPingHolding] = useState(false);
+  const pingHoldingRef = useRef(false);
+  const pingSelectedRef = useRef<number[]>([]);
+  const pingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const applyPingSelected = (ids: number[]) => {
+    pingSelectedRef.current = ids;
+    setPingSelected(ids);
+  };
+
+  const openPingModal = async () => {
+    setPingOpen(true);
+    try {
+      const res = await api.get<PingOutputOption[]>(`/rundowns/${rundownId}/outputs`);
+      setPingOutputs(res.data.filter((o) => !o.revokedAt));
+      applyPingSelected([]);
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Gagal memuat daftar stage monitor.'));
+    }
+  };
+
+  const sendPing = async (active: boolean) => {
+    const ids = pingSelectedRef.current;
+    if (ids.length === 0) return;
+    try {
+      await api.post(`/rundowns/${rundownId}/outputs/ping`, {
+        outputIds: ids,
+        active,
+        message: active ? pingMessage.trim() : '',
+      });
+    } catch (err) {
+      if (active) toast.error(apiErrorMessage(err, 'Gagal mengirim ping ke stage monitor.'));
+    }
+  };
+
+  const stopPingHold = () => {
+    if (!pingHoldingRef.current) return;
+    pingHoldingRef.current = false;
+    setPingHolding(false);
+    if (pingTimerRef.current) {
+      clearInterval(pingTimerRef.current);
+      pingTimerRef.current = null;
+    }
+    void sendPing(false);
+  };
+
+  const startPingHold = () => {
+    if (pingSelectedRef.current.length === 0 || pingHoldingRef.current) return;
+    pingHoldingRef.current = true;
+    setPingHolding(true);
+    void sendPing(true);
+    pingTimerRef.current = setInterval(() => {
+      void sendPing(true);
+    }, 5000);
+  };
+
+  const togglePingOutput = (id: number) => {
+    applyPingSelected(
+      pingSelectedRef.current.includes(id)
+        ? pingSelectedRef.current.filter((x) => x !== id)
+        : [...pingSelectedRef.current, id],
+    );
+  };
+
+  useEffect(() => {
+    return () => {
+      if (pingTimerRef.current) clearInterval(pingTimerRef.current);
+      if (pingHoldingRef.current) {
+        pingHoldingRef.current = false;
+        void api
+          .post(`/rundowns/${rundownId}/outputs/ping`, { outputIds: pingSelectedRef.current, active: false })
+          .catch(() => {});
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const toggleAutoNext = async () => {
     if (!detail) return;
     const nextEnabled = !detail.autoNextEnabled;
@@ -664,6 +752,11 @@ export function ShowtimePage() {
             <Badge variant={detail?.autoNextEnabled ? 'success' : 'secondary'}>
               {detail?.autoNextEnabled ? 'Aktif' : 'Nonaktif'}
             </Badge>
+          </Button>
+        )}
+        {canControl && (
+          <Button type="button" size="sm" variant="outline" onClick={() => void openPingModal()}>
+            <Siren /> Ping Monitor
           </Button>
         )}
         <Button asChild variant="outline" size="sm">
@@ -1074,6 +1167,100 @@ export function ShowtimePage() {
               {busy === 'cue' && <Spinner />} Simpan live
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={pingOpen}
+        onOpenChange={(open) => {
+          if (!open) stopPingHold();
+          setPingOpen(open);
+        }}
+      >
+        <DialogContent className="max-w-xl">
+          <DialogHeader>
+            <DialogTitle>Ping stage monitor</DialogTitle>
+            <DialogDescription>
+              Tahan tombol kirim untuk menampilkan peringatan besar di stage monitor terpilih — overlay hilang
+              otomatis saat tombol dilepas (seperti trigger piano di Resolume). Tidak tampil di monitor mode
+              presentasi penuh.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <p className="text-sm font-medium">Stage monitor tujuan</p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => applyPingSelected(pingOutputs.map((o) => o.id))}
+                >
+                  Pilih semua
+                </Button>
+              </div>
+              {pingOutputs.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  Belum ada stage monitor aktif di rundown ini. Buat dari tombol Stage monitor.
+                </p>
+              ) : (
+                <div className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+                  {pingOutputs.map((o) => (
+                    <label
+                      key={o.id}
+                      className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-border bg-background/40 px-3 py-2 text-sm"
+                    >
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 accent-[#FF6A00]"
+                        checked={pingSelected.includes(o.id)}
+                        onChange={() => togglePingOutput(o.id)}
+                      />
+                      <span className="min-w-0 flex-1 truncate font-medium">
+                        {o.name?.trim() ? o.name : `Monitor #${o.id}`}
+                      </span>
+                      <Badge variant="secondary">{o.displayMode}</Badge>
+                      {o.displayMode === 'presentation' && (
+                        <span className="text-xs text-muted-foreground">(ping tidak tampil)</span>
+                      )}
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="ping-message">Pesan ping</Label>
+              <Input
+                id="ping-message"
+                value={pingMessage}
+                onChange={(e) => setPingMessage(e.target.value.slice(0, 300))}
+                placeholder="mis. Bersiap — segmen berikutnya 2 menit lagi"
+                maxLength={300}
+              />
+            </div>
+            <Button
+              type="button"
+              size="lg"
+              className={cn('w-full touch-none select-none', pingHolding && 'brightness-150')}
+              variant={pingHolding ? 'destructive' : 'default'}
+              disabled={pingSelected.length === 0}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                startPingHold();
+              }}
+              onPointerUp={stopPingHold}
+              onPointerLeave={stopPingHold}
+              onPointerCancel={stopPingHold}
+              onContextMenu={(e) => e.preventDefault()}
+            >
+              <Siren /> {pingHolding ? 'PING TERKIRIM — lepaskan untuk berhenti' : 'TAHAN untuk mengirim PING'}
+            </Button>
+            <p className="text-center text-xs text-muted-foreground">
+              {pingSelected.length === 0
+                ? 'Pilih minimal satu stage monitor.'
+                : `${pingSelected.length} monitor dipilih${pingHolding ? ' — ping aktif' : ''}.`}
+            </p>
+          </div>
         </DialogContent>
       </Dialog>
 

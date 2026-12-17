@@ -45,6 +45,7 @@ func (a *App) startup(ctx context.Context) {
 	go a.resolume.run()
 	go a.resolume.runFeedbackListener()
 	startLocalDiscovery()
+	listenSingleInstancePort(func() { showAppWindow(a) })
 	a.broadcastOnce.Do(func() { go a.runBroadcastPoll() })
 }
 

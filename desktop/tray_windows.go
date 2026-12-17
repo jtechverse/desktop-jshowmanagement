@@ -36,9 +36,7 @@ func startTray(app *App) {
 				for {
 					select {
 					case <-openItem.ClickedCh:
-						if app.ctx != nil {
-							runtime.Show(app.ctx)
-						}
+						showAppWindow(app)
 					case <-quitItem.ClickedCh:
 						if app.ctx != nil {
 							runtime.Quit(app.ctx)

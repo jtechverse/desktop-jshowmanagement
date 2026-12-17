@@ -51,6 +51,7 @@ export function MonitorPage() {
   const [pipPosition, setPipPosition] = useState<PipPosition>('bottom-right');
   const [frameUrl, setFrameUrl] = useState<string | null>(null);
   const [presLive, setPresLive] = useState<PresentationDto | null>(null);
+  const [ping, setPing] = useState<{ message: string } | null>(null);
   const retryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stoppedRef = useRef(false);
   const modeRef = useRef<MonitorDisplayMode>('rundown');
@@ -286,11 +287,17 @@ export function MonitorPage() {
       }
     });
 
+    const onPing = (payload: { active?: boolean; message?: string }) => {
+      if (payload?.active) setPing({ message: payload.message ?? '' });
+      else setPing(null);
+    };
+
     socket.on('connect', onConnect);
     socket.on('output:state', onState);
     socket.on('output:revoked', onRevoked);
     socket.on('output:config', onOutputConfig);
     socket.on('presentation:update', onPresentation);
+    socket.on('output:ping', onPing);
     socket.connect();
     if (socket.connected) void join();
 
@@ -315,6 +322,7 @@ export function MonitorPage() {
       socket.off('output:revoked', onRevoked);
       socket.off('output:config', onOutputConfig);
       socket.off('presentation:update', onPresentation);
+      socket.off('output:ping', onPing);
       // Frame URLs are direct (cacheable) URLs now, not blob URLs — nothing
       // to revoke; just invalidate any in-flight preloads.
       frameReqRef.current++;
@@ -516,6 +524,20 @@ export function MonitorPage() {
       )}
       onPointerDown={purePresentation && !isFullscreen ? () => void enterBrowserFullscreen() : undefined}
     >
+      {ping && !purePresentation && (
+        <div
+          className="pointer-events-none fixed inset-0 z-[90] flex flex-col items-center justify-center bg-black/45 px-6"
+          role="alert"
+        >
+          <AlertTriangle className="js-ping-pulse h-28 w-28 text-amber-400 drop-shadow-[0_0_28px_rgba(245,158,11,0.7)]" />
+          <p className="mt-5 max-w-2xl text-center font-display text-2xl font-bold leading-snug sm:text-3xl">
+            {ping.message || 'Perhatian — lihat show manager'}
+          </p>
+          <p className="mt-2 text-[11px] font-semibold uppercase tracking-[0.35em] text-amber-300">
+            Pesan dari show manager
+          </p>
+        </div>
+      )}
       {!purePresentation && (
         <header className="flex items-center justify-between px-5 py-4 sm:px-8">
           <BrandMark className="h-11 w-11" />
