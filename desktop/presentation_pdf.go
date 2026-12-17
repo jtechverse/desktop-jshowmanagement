@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -20,7 +21,10 @@ import (
 // Bundled PDF.js (Mozilla) used to rasterize pages on a <canvas> inside
 // the system Chromium. Canvas screenshots are reliable headlessly —
 // unlike the built-in PDF viewer plug-in surface, whose screenshots
-// come back black/grey in headless Chrome (the previous approach).
+// come back black/grey in headless Chrome. Some environments (clean
+// Edge profiles) never finish the pdf.js module/worker boot, so the
+// harness is tried first with a bounded wait and the native viewer
+// screenshot path remains as a fallback.
 //
 //go:embed pdfjs-assets/pdf.min.mjs pdfjs-assets/pdf.worker.min.mjs
 var pdfjsAssets embed.FS
@@ -84,31 +88,15 @@ try {
 </script>
 </body></html>`
 
-/**
- * Renders each PDF page to an image by driving the system Chromium with
- * an embedded pdf.js harness: the page is drawn on a <canvas> at 1280px
- * wide and the viewport is screenshotted — exactly what an operator
- * would see, with vector text/images preserved. Page count/dimensions
- * come from pdfcpu (pure Go).
- */
-func renderPDFSlides(srcPath, outDir string) ([]string, error) {
-	browser, err := findBrowserExecutable()
+func pdfPageGeometry(ctx context.Context, srcPath string) (count, width, height int, err error) {
+	count, err = api.PageCountFile(ctx, srcPath)
 	if err != nil {
-		return nil, err
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-
-	count, err := api.PageCountFile(ctx, srcPath)
-	if err != nil {
-		return nil, fmt.Errorf("gagal membaca PDF: %w", err)
+		return 0, 0, 0, fmt.Errorf("gagal membaca PDF: %w", err)
 	}
 	if count < 1 {
-		return nil, fmt.Errorf("PDF tidak memiliki halaman")
+		return 0, 0, 0, fmt.Errorf("PDF tidak memiliki halaman")
 	}
-
-	width, height := 1280, 720
+	width, height = 1280, 720
 	if dims, derr := api.PageDimsFile(ctx, srcPath); derr == nil && len(dims) > 0 {
 		height = 0
 		for _, d := range dims {
@@ -127,14 +115,37 @@ func renderPDFSlides(srcPath, outDir string) ([]string, error) {
 			height = 1600
 		}
 	}
+	return count, width, height, nil
+}
 
+func headlessOpts(browser string, width, height int) []chromedp.ExecAllocatorOption {
+	return append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(browser),
+		chromedp.Flag("window-size", fmt.Sprintf("%d,%d", width, height)),
+		chromedp.Flag("force-device-scale-factor", "1"),
+		chromedp.Flag("hide-scrollbars", true),
+		// Clean-profile Edge/Chrome can stall on first-run/network
+		// heuristics; these flags keep headless starts deterministic.
+		chromedp.Flag("no-first-run", true),
+		chromedp.Flag("no-default-browser-check", true),
+		chromedp.Flag("disable-dev-shm-usage", true),
+		chromedp.Flag("disable-gpu", true),
+		chromedp.Flag("mute-audio", true),
+	)
+}
+
+/**
+ * Primary renderer: embedded pdf.js harness drawing each page on a
+ * canvas (local loopback server), screenshotted per page. Bounded
+ * readiness wait per page — environments where the module/worker boot
+ * never completes (observed in clean Edge profiles) fail over to the
+ * native viewer path instead of hanging.
+ */
+func renderPDFSlidesHarness(ctx context.Context, srcPath, outDir, browser string, count, width, height int) ([]string, error) {
 	abs, err := filepath.Abs(srcPath)
 	if err != nil {
 		return nil, err
 	}
-
-	// Local loopback server for the harness: pdf.js assets from the
-	// embedded FS, the harness page inline, and the PDF itself.
 	assetsSub, err := fs.Sub(pdfjsAssets, "pdfjs-assets")
 	if err != nil {
 		return nil, fmt.Errorf("aset pdf.js tidak tersedia: %w", err)
@@ -158,20 +169,7 @@ func renderPDFSlides(srcPath, outDir string) ([]string, error) {
 	defer server.Close()
 	base := "http://" + ln.Addr().String()
 
-	opts := append(chromedp.DefaultExecAllocatorOptions[:],
-		chromedp.ExecPath(browser),
-		chromedp.Flag("window-size", fmt.Sprintf("%d,%d", width, height)),
-		chromedp.Flag("force-device-scale-factor", "1"),
-		chromedp.Flag("hide-scrollbars", true),
-		// Clean-profile Edge/Chrome can stall on first-run/network
-		// heuristics; these flags keep headless starts deterministic.
-		chromedp.Flag("no-first-run", true),
-		chromedp.Flag("no-default-browser-check", true),
-		chromedp.Flag("disable-dev-shm-usage", true),
-		chromedp.Flag("disable-gpu", true),
-		chromedp.Flag("mute-audio", true),
-	)
-	allocCtx, cancelAlloc := chromedp.NewExecAllocator(ctx, opts...)
+	allocCtx, cancelAlloc := chromedp.NewExecAllocator(ctx, headlessOpts(browser, width, height)...)
 	defer cancelAlloc()
 	browserCtx, cancelBrowser := chromedp.NewContext(allocCtx)
 	defer cancelBrowser()
@@ -182,10 +180,9 @@ func renderPDFSlides(srcPath, outDir string) ([]string, error) {
 		if _, err := chromedp.Run(browserCtx, chromedp.Navigate(pageURL)); err != nil {
 			return nil, fmt.Errorf("gagal merender halaman %d: %w", page, err)
 		}
-		// Manual readiness loop: immune to rAF throttling in headless
-		// Edge/Chrome, and surfaces the harness's own JS error fast
-		// instead of an opaque poll timeout.
-		deadline := time.Now().Add(180 * time.Second)
+		// Manual readiness loop (immune to rAF throttling), bounded so a
+		// stuck module/worker boot fails over instead of hanging.
+		deadline := time.Now().Add(60 * time.Second)
 		for {
 			pdfErr, _ := chromedp.Run(browserCtx, chromedp.Evaluate[string]("window.__pdfError || ''"))
 			if pdfErr != "" {
@@ -214,4 +211,85 @@ func renderPDFSlides(srcPath, outDir string) ([]string, error) {
 		files = append(files, out)
 	}
 	return files, nil
+}
+
+/**
+ * Fallback renderer: the system Chromium built-in PDF viewer,
+ * screenshotted per page. Works everywhere the viewer plugin surface
+ * is captured (it is what environments where the pdf.js harness
+ * cannot boot fall back to), though headless screenshots of the
+ * viewer can be blank on some Chrome versions — hence harness-first.
+ */
+func renderPDFSlidesNative(ctx context.Context, srcPath, outDir, browser string, count, width, height int) ([]string, error) {
+	abs, err := filepath.Abs(srcPath)
+	if err != nil {
+		return nil, err
+	}
+	baseURL := (&url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}).String()
+
+	allocCtx, cancelAlloc := chromedp.NewExecAllocator(ctx, headlessOpts(browser, width, height)...)
+	defer cancelAlloc()
+	browserCtx, cancelBrowser := chromedp.NewContext(allocCtx)
+	defer cancelBrowser()
+
+	files := make([]string, 0, count)
+	for page := 1; page <= count; page++ {
+		pageURL := fmt.Sprintf("%s#page=%d&toolbar=0&view=fit", baseURL, page)
+		if _, err := chromedp.Run(browserCtx, chromedp.Navigate(pageURL)); err != nil {
+			return nil, fmt.Errorf("gagal merender halaman %d: %w", page, err)
+		}
+		// The viewer paints asynchronously; give it a generous settle
+		// window before capturing (too short = grey/black frames).
+		if _, err := chromedp.Run(browserCtx, chromedp.Sleep(2500*time.Millisecond)); err != nil {
+			return nil, fmt.Errorf("gagal merender halaman %d: %w", page, err)
+		}
+		buf, err := chromedp.Run(browserCtx, chromedp.FullScreenshot(90))
+		if err != nil {
+			return nil, fmt.Errorf("gagal merender halaman %d: %w", page, err)
+		}
+		out := filepath.Join(outDir, fmt.Sprintf("slide-%03d.jpg", page-1))
+		if err := os.WriteFile(out, buf, 0o644); err != nil {
+			return nil, err
+		}
+		files = append(files, out)
+	}
+	return files, nil
+}
+
+/**
+ * Renders each PDF page to a JPEG: pdf.js canvas harness first
+ * (deterministic, correct frames), native Chromium PDF viewer as
+ * fallback. Page count/dimensions come from pdfcpu (pure Go).
+ */
+func renderPDFSlides(srcPath, outDir string) ([]string, error) {
+	browser, err := findBrowserExecutable()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+
+	count, width, height, err := pdfPageGeometry(ctx, srcPath)
+	if err != nil {
+		return nil, err
+	}
+
+	files, herr := renderPDFSlidesHarness(ctx, srcPath, outDir, browser, count, width, height)
+	if herr == nil {
+		return files, nil
+	}
+	// Clean partial harness output before the fallback re-renders.
+	for _, f := range files {
+		_ = os.Remove(f)
+	}
+	if matches, _ := filepath.Glob(filepath.Join(outDir, "slide-*.jpg")); matches != nil {
+		for _, f := range matches {
+			_ = os.Remove(f)
+		}
+	}
+	nativeFiles, nerr := renderPDFSlidesNative(ctx, srcPath, outDir, browser, count, width, height)
+	if nerr != nil {
+		return nil, fmt.Errorf("render PDF gagal (pdf.js: %v; viewer bawaan: %w)", herr, nerr)
+	}
+	return nativeFiles, nil
 }
