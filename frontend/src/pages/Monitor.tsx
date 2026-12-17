@@ -526,16 +526,18 @@ export function MonitorPage() {
     >
       {ping && !purePresentation && (
         <div
-          className="pointer-events-none fixed inset-0 z-[90] flex flex-col items-center justify-center bg-black/45 px-6"
+          className="pointer-events-none fixed inset-0 z-[90] flex items-center justify-center bg-black/50 px-6 backdrop-blur-[3px]"
           role="alert"
         >
-          <AlertTriangle className="js-ping-pulse h-28 w-28 text-amber-400 drop-shadow-[0_0_28px_rgba(245,158,11,0.7)]" />
-          <p className="mt-5 max-w-2xl text-center font-display text-2xl font-bold leading-snug sm:text-3xl">
-            {ping.message || 'Perhatian — lihat show manager'}
-          </p>
-          <p className="mt-2 text-[11px] font-semibold uppercase tracking-[0.35em] text-amber-300">
-            Pesan dari show manager
-          </p>
+          <div className="flex max-w-3xl flex-col items-center rounded-3xl border border-amber-400/50 bg-black/60 px-8 py-7 shadow-[0_0_70px_rgba(245,158,11,0.45)] backdrop-blur-md sm:px-12">
+            <AlertTriangle className="js-ping-pulse h-24 w-24 text-amber-400 drop-shadow-[0_0_28px_rgba(245,158,11,0.7)]" />
+            <p className="mt-5 text-center font-display text-2xl font-bold leading-snug text-white sm:text-3xl">
+              {ping.message || 'Perhatian — lihat show manager'}
+            </p>
+            <p className="mt-2 text-[11px] font-semibold uppercase tracking-[0.35em] text-amber-300">
+              Pesan dari show manager
+            </p>
+          </div>
         </div>
       )}
       {!purePresentation && (

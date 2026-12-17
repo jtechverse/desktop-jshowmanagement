@@ -2,10 +2,18 @@ import { useEffect, useState } from 'react';
 
 export function desktopBindingsPresent(): boolean {
   if (typeof window === 'undefined') return false;
-  // Primary: generated Go bindings. Fallback: the Wails runtime object
+  // Primary: generated Go bindings. Fallback: the Wails runtime globals
   // (injected before bindings register) — covers slow first loads where
-  // the bindings land after the first render.
-  return Boolean(window.go?.main?.App) || Boolean((window as { wails?: unknown }).wails);
+  // the bindings land after the first render. Any ONE of these existing
+  // only inside the desktop webview means we are desktop.
+  const w = window as unknown as Record<string, unknown>;
+  return Boolean(
+    window.go?.main?.App ||
+      w.wails ||
+      w.wailsbindings ||
+      w.runtime ||
+      typeof w.WailsInvoke === 'function',
+  );
 }
 
 export function isDesktopApp(): boolean {
