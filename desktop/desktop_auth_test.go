@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,7 +35,7 @@ func TestDesktopCallbackExchangesCodeAndPersistsSession(t *testing.T) {
 	defer backend.Close()
 
 	m := newDesktopAuthManager()
-	m.sessionPath = filepath.Join(t.TempDir(), "desktop-session.json")
+	m.store = newMemKVStore()
 	m.apiBase = backend.URL + "/api"
 	app := &App{desktopAuth: m}
 
@@ -51,9 +49,9 @@ func TestDesktopCallbackExchangesCodeAndPersistsSession(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "Login berhasil") {
 		t.Fatalf("callback body missing success text: %s", rec.Body.String())
 	}
-	data, err := os.ReadFile(m.sessionPath)
-	if err != nil {
-		t.Fatalf("session not persisted: %v", err)
+	data, ok := m.store.Get("desktop-session.json")
+	if !ok {
+		t.Fatalf("session not persisted to container store")
 	}
 	if !strings.Contains(string(data), "dpapi:v1:") || strings.Contains(string(data), "cookie-one") {
 		t.Fatalf("persisted session should be DPAPI-encrypted, got: %s", data)
@@ -66,7 +64,7 @@ func TestDesktopCallbackExchangesCodeAndPersistsSession(t *testing.T) {
 	if restored == nil || restored["accessToken"] != "acc-2" {
 		t.Fatalf("restore=%v", restored)
 	}
-	data, _ = os.ReadFile(m.sessionPath)
+	data, _ = m.store.Get("desktop-session.json")
 	if !strings.Contains(string(data), "dpapi:v1:") || strings.Contains(string(data), "cookie-two") {
 		t.Fatalf("rotated cookie should be persisted DPAPI-encrypted, got: %s", data)
 	}
@@ -98,7 +96,7 @@ func TestDesktopEmailLoginPersistsSessionAndLogoutClears(t *testing.T) {
 	defer backend.Close()
 
 	m := newDesktopAuthManager()
-	m.sessionPath = filepath.Join(t.TempDir(), "desktop-session.json")
+	m.store = newMemKVStore()
 	app := &App{desktopAuth: m}
 
 	got, err := app.DesktopLogin("mail@test.dev", "password1234", backend.URL+"/api")
@@ -108,9 +106,9 @@ func TestDesktopEmailLoginPersistsSessionAndLogoutClears(t *testing.T) {
 	if got["accessToken"] != "mail-acc-1" {
 		t.Fatalf("login=%v", got)
 	}
-	data, err := os.ReadFile(m.sessionPath)
-	if err != nil {
-		t.Fatalf("session file after email login: %v", err)
+	data, ok := m.store.Get("desktop-session.json")
+	if !ok {
+		t.Fatalf("session not persisted after email login")
 	}
 	if !strings.Contains(string(data), "dpapi:v1:") || strings.Contains(string(data), "email-cookie") && strings.Contains(string(data), "jsm_refresh=email-cookie") {
 		t.Fatalf("persisted session should be DPAPI-encrypted, got: %s", data)
@@ -127,8 +125,8 @@ func TestDesktopEmailLoginPersistsSessionAndLogoutClears(t *testing.T) {
 	if err := app.DesktopLogout(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(m.sessionPath); !os.IsNotExist(err) {
-		t.Fatalf("session file should be removed after logout, stat err=%v", err)
+	if _, ok := m.store.Get("desktop-session.json"); ok {
+		t.Fatalf("session should be removed after logout")
 	}
 }
 
@@ -148,7 +146,7 @@ func TestRestoreDesktopSessionSingleFlight(t *testing.T) {
 	defer backend.Close()
 
 	m := newDesktopAuthManager()
-	m.sessionPath = filepath.Join(t.TempDir(), "desktop-session.json")
+	m.store = newMemKVStore()
 	m.persistSessionLocked("jsm_refresh=cookie-one", backend.URL+"/api")
 	app := &App{desktopAuth: m}
 
@@ -210,7 +208,7 @@ func TestRestoreDesktopSessionRetriesWhenFileCookieRotated(t *testing.T) {
 	srvURL = backend.URL
 
 	m = newDesktopAuthManager()
-	m.sessionPath = filepath.Join(t.TempDir(), "desktop-session.json")
+	m.store = newMemKVStore()
 	m.persistSessionLocked("jsm_refresh=cookie-one", srvURL+"/api")
 	app := &App{desktopAuth: m}
 
@@ -221,8 +219,8 @@ func TestRestoreDesktopSessionRetriesWhenFileCookieRotated(t *testing.T) {
 	if restored == nil || restored["accessToken"] != "acc-3" {
 		t.Fatalf("retry with rotated cookie must succeed, got %v", restored)
 	}
-	if _, err := os.Stat(m.sessionPath); err != nil {
-		t.Fatalf("session file must survive a rotated-cookie retry: %v", err)
+	if _, ok := m.store.Get("desktop-session.json"); !ok {
+		t.Fatalf("session must survive a rotated-cookie retry")
 	}
 }
 
@@ -236,7 +234,7 @@ func TestRestoreDesktopSessionIgnoresOtherServerSession(t *testing.T) {
 	defer backend.Close()
 
 	m := newDesktopAuthManager()
-	m.sessionPath = filepath.Join(t.TempDir(), "desktop-session.json")
+	m.store = newMemKVStore()
 	// Session belongs to production, but the app currently points at a local server.
 	m.persistSessionLocked("jsm_refresh=prod-cookie", "https://api.jshow.my.id/api")
 	app := &App{desktopAuth: m}
@@ -251,8 +249,8 @@ func TestRestoreDesktopSessionIgnoresOtherServerSession(t *testing.T) {
 	if refreshHits.Load() != 0 {
 		t.Fatalf("no refresh may be attempted against the wrong server, hits=%d", refreshHits.Load())
 	}
-	if _, err := os.Stat(m.sessionPath); err != nil {
-		t.Fatalf("other-server session file must be left untouched: %v", err)
+	if _, ok := m.store.Get("desktop-session.json"); !ok {
+		t.Fatalf("other-server session must be left untouched")
 	}
 }
 
@@ -275,7 +273,7 @@ func TestRestoreDesktopSessionFollowsLocalServerIPChange(t *testing.T) {
 	defer newServer.Close()
 
 	m := newDesktopAuthManager()
-	m.sessionPath = filepath.Join(t.TempDir(), "desktop-session.json")
+	m.store = newMemKVStore()
 	// Saved session points at the OLD address (another loopback port).
 	m.persistSessionLocked("jsm_refresh=cookie-one", "http://127.0.0.1:4311/api")
 	app := &App{desktopAuth: m}
@@ -295,7 +293,7 @@ func TestRestoreDesktopSessionFollowsLocalServerIPChange(t *testing.T) {
 
 func TestDesktopCallbackMissingCode(t *testing.T) {
 	m := newDesktopAuthManager()
-	m.sessionPath = filepath.Join(t.TempDir(), "desktop-session.json")
+	m.store = newMemKVStore()
 	app := &App{desktopAuth: m}
 	rec := httptest.NewRecorder()
 	app.handleDesktopCallback(rec, httptest.NewRequest(http.MethodGet, "/auth/callback", nil))

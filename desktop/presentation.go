@@ -79,8 +79,10 @@ type preparedDeck struct {
 	title      string
 	sourceType string
 	sourcePath string
-	files      []string
-	cacheDir   string
+	// frames holds the rendered slide JPEGs in memory (also persisted
+	// encrypted in the data container for restart reuse).
+	frames   [][]byte
+	cacheKey string
 }
 
 type deckMeta struct {
@@ -91,7 +93,7 @@ type deckMeta struct {
 
 type presentationManager struct {
 	mu        sync.Mutex
-	cacheRoot string
+	store     kvStore
 	prep      *preparedDeck
 	current   int
 	backendID int
@@ -118,12 +120,8 @@ type presentationManager struct {
 }
 
 func newPresentationManager() *presentationManager {
-	root, err := os.UserCacheDir()
-	if err != nil || root == "" {
-		root = os.TempDir()
-	}
 	return &presentationManager{
-		cacheRoot:    filepath.Join(root, "JSHOWMANAGEMENT", "presentations"),
+		store:        sharedStore(),
 		frameCache:   map[int][]byte{},
 		previewCache: map[int]string{},
 		client: &http.Client{
@@ -154,50 +152,43 @@ func sourceTypeOf(path string) (string, error) {
 	}
 }
 
-func deckCacheDir(sourcePath string) (string, error) {
+func deckCacheKey(sourcePath string) (string, error) {
 	info, err := os.Stat(sourcePath)
 	if err != nil {
 		return "", err
 	}
 	key := fmt.Sprintf("%s|%d|%d", sourcePath, info.Size(), info.ModTime().UnixNano())
 	sum := sha256.Sum256([]byte(key))
-	return filepath.Join(newPresentationManager().cacheRoot, hex.EncodeToString(sum[:])[:16]), nil
-}
-
-func allFilesExist(files []string) bool {
-	if len(files) == 0 {
-		return false
-	}
-	for _, f := range files {
-		if _, err := os.Stat(f); err != nil {
-			return false
-		}
-	}
-	return true
+	return hex.EncodeToString(sum[:])[:16], nil
 }
 
 func (m *presentationManager) loadCached(sourcePath, sourceType string) (*preparedDeck, bool) {
-	dir, err := deckCacheDir(sourcePath)
-	if err != nil {
+	key, err := deckCacheKey(sourcePath)
+	if err != nil || m.store == nil {
 		return nil, false
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "deck.json"))
-	if err != nil {
+	data, ok := m.store.Get("decks/" + key + "/deck.json")
+	if !ok {
 		return nil, false
 	}
 	var meta deckMeta
 	if json.Unmarshal(data, &meta) != nil || len(meta.Files) == 0 {
 		return nil, false
 	}
-	if !allFilesExist(meta.Files) {
-		return nil, false
+	frames := make([][]byte, 0, len(meta.Files))
+	for _, name := range meta.Files {
+		frame, ok := m.store.Get("decks/" + key + "/" + filepath.Base(name))
+		if !ok {
+			return nil, false
+		}
+		frames = append(frames, frame)
 	}
 	return &preparedDeck{
 		title:      meta.Title,
 		sourceType: sourceType,
 		sourcePath: sourcePath,
-		files:      meta.Files,
-		cacheDir:   dir,
+		frames:     frames,
+		cacheKey:   key,
 	}, true
 }
 
@@ -212,13 +203,17 @@ func (m *presentationManager) prepare(path string) (*preparedDeck, error) {
 	if cached, ok := m.loadCached(path, sourceType); ok {
 		return cached, nil
 	}
-	dir, err := deckCacheDir(path)
+	key, err := deckCacheKey(path)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	// Render into a scratch temp dir (renderers work with real paths),
+	// then keep the frames in memory + encrypted container only.
+	dir, err := os.MkdirTemp("", "jshow-deck-*")
+	if err != nil {
 		return nil, err
 	}
+	defer os.RemoveAll(dir)
 
 	var files []string
 	switch sourceType {
@@ -233,16 +228,31 @@ func (m *presentationManager) prepare(path string) (*preparedDeck, error) {
 	if len(files) == 0 {
 		return nil, fmt.Errorf("tidak ada slide/halaman yang bisa dirender dari file ini")
 	}
-
+	frames := make([][]byte, 0, len(files))
+	basenames := make([]string, 0, len(files))
+	entries := map[string][]byte{}
+	for _, f := range files {
+		data, rerr := os.ReadFile(f)
+		if rerr != nil {
+			return nil, rerr
+		}
+		frames = append(frames, data)
+		base := filepath.Base(f)
+		basenames = append(basenames, base)
+		entries["decks/"+key+"/"+base] = data
+	}
 	deck := &preparedDeck{
 		title:      strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)),
 		sourceType: sourceType,
 		sourcePath: path,
-		files:      files,
-		cacheDir:   dir,
+		frames:     frames,
+		cacheKey:   key,
 	}
-	metaData, _ := json.Marshal(deckMeta{Title: deck.title, SourceType: sourceType, Files: files})
-	_ = os.WriteFile(filepath.Join(dir, "deck.json"), metaData, 0o644)
+	metaData, _ := json.Marshal(deckMeta{Title: deck.title, SourceType: sourceType, Files: basenames})
+	entries["decks/"+key+"/deck.json"] = metaData
+	if m.store != nil {
+		_ = m.store.PutMany(entries)
+	}
 	return deck, nil
 }
 
@@ -250,14 +260,14 @@ func (m *presentationManager) preparedSummaryLocked() PreparedPresentation {
 	if m.prep == nil {
 		return PreparedPresentation{}
 	}
-	slides := make([]SlideInfo, len(m.prep.files))
-	for i := range m.prep.files {
+	slides := make([]SlideInfo, len(m.prep.frames))
+	for i := range m.prep.frames {
 		slides[i] = SlideInfo{Index: i, Label: fmt.Sprintf("Slide %d", i+1)}
 	}
 	return PreparedPresentation{
 		Title:      m.prep.title,
 		SourceType: m.prep.sourceType,
-		SlideCount: len(m.prep.files),
+		SlideCount: len(m.prep.frames),
 		Slides:     slides,
 	}
 }
@@ -271,7 +281,7 @@ func (m *presentationManager) stateLocked() PresentationState {
 		Loaded:     true,
 		FileName:   filepath.Base(m.prep.sourcePath),
 		SourceType: m.prep.sourceType,
-		SlideCount: len(m.prep.files),
+		SlideCount: len(m.prep.frames),
 		Current:    m.current,
 		Started:    m.backendID > 0,
 		RundownID:  m.rundownID,
@@ -283,13 +293,8 @@ func (m *presentationManager) stateLocked() PresentationState {
 
 // --- image helpers -----------------------------------------------------------
 
-func resizeImageToJPEG(path string, maxWidth int, quality int) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	img, _, err := image.Decode(f)
+func resizeImageBytesToJPEG(data []byte, maxWidth int, quality int) ([]byte, error) {
+	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
@@ -366,9 +371,7 @@ func (m *presentationManager) getJSON(url string, out any) error {
 
 // --- crash-recovery persistence -------------------------------------------------
 
-func (m *presentationManager) sessionFilePath() string {
-	return filepath.Join(m.cacheRoot, "session.json")
-}
+
 
 // savePersistedLocked records the live session for crash recovery. Caller
 // must hold mu. No-ops unless a presentation is live.
@@ -381,20 +384,26 @@ func (m *presentationManager) savePersistedLocked() {
 		RundownID:  m.rundownID,
 		SourcePath: m.prep.sourcePath,
 		Current:    m.current,
-		SlideCount: len(m.prep.files),
+		SlideCount: len(m.prep.frames),
 		ApiBase:    m.apiBase,
 	}
 	data, err := json.Marshal(sess)
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(m.cacheRoot, 0o755)
-	_ = os.WriteFile(m.sessionFilePath(), data, 0o644)
+	if m.store != nil {
+		_ = m.store.Put("presentation-session.json", data)
+	}
 }
 
 func (m *presentationManager) loadPersistedSession() (persistedPresentationSession, bool) {
-	data, err := os.ReadFile(m.sessionFilePath())
-	if err != nil {
+	var data []byte
+	if m.store != nil {
+		if stored, ok := m.store.Get("presentation-session.json"); ok {
+			data = stored
+		}
+	}
+	if len(data) == 0 {
 		return persistedPresentationSession{}, false
 	}
 	var sess persistedPresentationSession
@@ -405,7 +414,9 @@ func (m *presentationManager) loadPersistedSession() (persistedPresentationSessi
 }
 
 func (m *presentationManager) clearPersistedSession() {
-	_ = os.Remove(m.sessionFilePath())
+	if m.store != nil {
+		_ = m.store.Delete("presentation-session.json")
+	}
 }
 
 // frameTarget is an immutable snapshot of where/how to push a frame, taken
@@ -459,7 +470,7 @@ func (m *presentationManager) uploadFrame(target frameTarget, slideIndex int, jp
 }
 
 // frameBytes returns the cached 1920px JPEG for a slide, encoding it once.
-func (m *presentationManager) frameBytes(index int, file string) ([]byte, error) {
+func (m *presentationManager) frameBytes(index int, frames [][]byte) ([]byte, error) {
 	m.encodeMu.Lock()
 	defer m.encodeMu.Unlock()
 	if m.frameCache == nil {
@@ -468,7 +479,10 @@ func (m *presentationManager) frameBytes(index int, file string) ([]byte, error)
 	if b, ok := m.frameCache[index]; ok {
 		return b, nil
 	}
-	b, err := resizeImageToJPEG(file, 1920, 82)
+	if index < 0 || index >= len(frames) {
+		return nil, fmt.Errorf("slide di luar jangkauan")
+	}
+	b, err := resizeImageBytesToJPEG(frames[index], 1920, 82)
 	if err != nil {
 		return nil, err
 	}
@@ -477,7 +491,7 @@ func (m *presentationManager) frameBytes(index int, file string) ([]byte, error)
 }
 
 // previewDataURL returns the cached 480px operator-preview data URL.
-func (m *presentationManager) previewDataURL(index int, file string) (string, error) {
+func (m *presentationManager) previewDataURL(index int, frames [][]byte) (string, error) {
 	m.encodeMu.Lock()
 	defer m.encodeMu.Unlock()
 	if m.previewCache == nil {
@@ -486,7 +500,10 @@ func (m *presentationManager) previewDataURL(index int, file string) (string, er
 	if u, ok := m.previewCache[index]; ok {
 		return u, nil
 	}
-	jpegBytes, err := resizeImageToJPEG(file, 480, 72)
+	if index < 0 || index >= len(frames) {
+		return "", fmt.Errorf("slide di luar jangkauan")
+	}
+	jpegBytes, err := resizeImageBytesToJPEG(frames[index], 480, 72)
 	if err != nil {
 		return "", err
 	}
@@ -500,7 +517,7 @@ func (m *presentationManager) pushCurrentFrameLocked() error {
 		return fmt.Errorf("presentasi belum live")
 	}
 	index := m.current
-	jpegBytes, err := m.frameBytes(index, m.prep.files[index])
+	jpegBytes, err := m.frameBytes(index, m.prep.frames)
 	if err != nil {
 		return err
 	}
@@ -511,7 +528,7 @@ func (m *presentationManager) pushCurrentFrameLocked() error {
 type pushRequest struct {
 	gen        uint64
 	slideIndex int
-	file       string
+	frames     [][]byte
 	backendID  int
 }
 
@@ -532,7 +549,7 @@ func (m *presentationManager) enqueuePushLocked() {
 		return
 	}
 	m.pushGen++
-	req := pushRequest{gen: m.pushGen, slideIndex: m.current, file: m.prep.files[m.current], backendID: m.backendID}
+	req := pushRequest{gen: m.pushGen, slideIndex: m.current, frames: m.prep.frames, backendID: m.backendID}
 	select {
 	case m.pushCh <- req:
 	default:
@@ -569,12 +586,12 @@ func (m *presentationManager) pushWorker(ch <-chan pushRequest) {
 }
 
 func (m *presentationManager) pushOne(req pushRequest) {
-	jpegBytes, err := m.frameBytes(req.slideIndex, req.file)
+	jpegBytes, err := m.frameBytes(req.slideIndex, req.frames)
 	if err != nil {
 		return
 	}
 	m.mu.Lock()
-	if m.backendID != req.backendID || m.prep == nil || req.slideIndex >= len(m.prep.files) {
+	if m.backendID != req.backendID || m.prep == nil || req.slideIndex >= len(m.prep.frames) {
 		m.mu.Unlock()
 		return
 	}
@@ -596,13 +613,13 @@ func (m *presentationManager) preloadNeighbors(current int) {
 		return
 	}
 	target := m.targetLocked()
-	files := m.prep.files
+	frames := m.prep.frames
 	m.mu.Unlock()
 	for _, idx := range []int{current + 1, current - 1} {
-		if idx < 0 || idx >= len(files) {
+		if idx < 0 || idx >= len(frames) {
 			continue
 		}
-		b, err := m.frameBytes(idx, files[idx])
+		b, err := m.frameBytes(idx, frames)
 		if err != nil {
 			continue
 		}
@@ -642,15 +659,15 @@ func (a *App) GetSlidePreview(index int) (string, error) {
 		a.presentations.mu.Unlock()
 		return "", fmt.Errorf("belum ada file yang disiapkan")
 	}
-	if index < 0 || index >= len(a.presentations.prep.files) {
+	if index < 0 || index >= len(a.presentations.prep.frames) {
 		a.presentations.mu.Unlock()
 		return "", fmt.Errorf("slide di luar jangkauan")
 	}
-	file := a.presentations.prep.files[index]
+	frames := a.presentations.prep.frames
 	a.presentations.mu.Unlock()
 	// Encode outside mu (cached after first use) so previews never block
 	// slide changes behind the manager lock.
-	return a.presentations.previewDataURL(index, file)
+	return a.presentations.previewDataURL(index, frames)
 }
 
 func (a *App) StartPresentation(rundownID int, apiBase string, accessToken string) (PresentationState, error) {
@@ -675,7 +692,7 @@ func (a *App) StartPresentation(rundownID int, apiBase string, accessToken strin
 	err := m.doJSON(http.MethodPost, m.backendURL(fmt.Sprintf("/rundowns/%d/presentations", rundownID)), map[string]any{
 		"title":      m.prep.title,
 		"sourceType": m.prep.sourceType,
-		"slideCount": len(m.prep.files),
+		"slideCount": len(m.prep.frames),
 	}, &created)
 	if err != nil {
 		return PresentationState{}, err
@@ -756,8 +773,8 @@ func (a *App) ResumePresentation(apiBase string, accessToken string) (Presentati
 	if m.current < 0 {
 		m.current = 0
 	}
-	if m.current >= len(deck.files) {
-		m.current = len(deck.files) - 1
+	if m.current >= len(deck.frames) {
+		m.current = len(deck.frames) - 1
 	}
 	m.backendID = sess.BackendID
 	m.rundownID = sess.RundownID
@@ -787,7 +804,7 @@ func (a *App) ShowSlide(index int) (PresentationState, error) {
 	if m.prep == nil {
 		return PresentationState{}, fmt.Errorf("belum ada file yang disiapkan")
 	}
-	if index < 0 || index >= len(m.prep.files) {
+	if index < 0 || index >= len(m.prep.frames) {
 		return m.stateLocked(), fmt.Errorf("slide di luar jangkauan")
 	}
 	m.current = index
@@ -805,7 +822,7 @@ func (a *App) NextSlide() (PresentationState, error) {
 	if m.prep == nil {
 		return PresentationState{}, fmt.Errorf("belum ada file yang disiapkan")
 	}
-	if m.current >= len(m.prep.files)-1 {
+	if m.current >= len(m.prep.frames)-1 {
 		return m.stateLocked(), fmt.Errorf("sudah di slide terakhir")
 	}
 	m.current++

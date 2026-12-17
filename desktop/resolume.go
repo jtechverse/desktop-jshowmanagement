@@ -177,9 +177,13 @@ func validateMapping(m ClipMapping) (ClipMapping, error) {
 type resolumeEngine struct {
 	mu        sync.Mutex
 	storePath string
-	settings  ResolumeSettings
-	mappings  []ClipMapping
-	sender    oscSender
+	// store is the encrypted container when running against the real
+	// default path; nil means legacy plain-file storage at storePath
+	// (tests with temp paths keep hermetic file behavior).
+	store    kvStore
+	settings ResolumeSettings
+	mappings []ClipMapping
+	sender   oscSender
 
 	sessionID    int
 	running      bool
@@ -196,6 +200,13 @@ type resolumeEngine struct {
 	segmentID        int
 	lastSegFiredID   int
 	segmentChanged   bool
+	// syncGen bumps on every accepted rundown/session/segment change.
+	// Session polls capture it at dispatch and drop their response when
+	// it moved meanwhile (stale poll landing after fresher truth).
+	syncGen uint64
+	// Anti-flap window for instant A->B->A segment re-entries.
+	prevSegmentID       int
+	lastSegmentChangeAt time.Time
 	apiBase          string
 	accessToken      string
 	backendMarkers   []resolvedMarker
@@ -231,14 +242,26 @@ func newResolumeEngine(storePath string, sender oscSender) *resolumeEngine {
 		fired:      map[string]bool{},
 		httpClient: &http.Client{Timeout: 5 * time.Second},
 	}
+	if storePath == resolumeStorePath() {
+		e.store = sharedStore()
+	}
 	e.load()
 	return e
 }
 
 func (e *resolumeEngine) load() {
-	data, err := os.ReadFile(e.storePath)
-	if err != nil {
-		return
+	var data []byte
+	if e.store != nil {
+		if stored, ok := e.store.Get("resolume.json"); ok {
+			data = stored
+		}
+	}
+	if len(data) == 0 {
+		raw, err := os.ReadFile(e.storePath)
+		if err != nil {
+			return
+		}
+		data = raw
 	}
 	var store resolumeStore
 	if json.Unmarshal(data, &store) != nil {
@@ -257,11 +280,14 @@ func (e *resolumeEngine) load() {
 }
 
 func (e *resolumeEngine) persistLocked() error {
-	if err := os.MkdirAll(filepath.Dir(e.storePath), 0o755); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(resolumeStore{Settings: e.settings, Mappings: e.mappings}, "", "  ")
 	if err != nil {
+		return err
+	}
+	if e.store != nil {
+		return e.store.Put("resolume.json", data)
+	}
+	if err := os.MkdirAll(filepath.Dir(e.storePath), 0o755); err != nil {
 		return err
 	}
 	tmp := e.storePath + ".tmp"
@@ -420,6 +446,7 @@ func (e *resolumeEngine) maybePollSession(now time.Time) {
 	rundownID := e.backendRundownID
 	apiBase := e.apiBase
 	token := e.accessToken
+	gen := e.syncGen
 	due := e.lastSessionPoll.IsZero() || now.Sub(e.lastSessionPoll) >= time.Second
 	if rundownID > 0 && apiBase != "" && token != "" && due {
 		e.lastSessionPoll = now
@@ -428,10 +455,10 @@ func (e *resolumeEngine) maybePollSession(now time.Time) {
 	if rundownID <= 0 || apiBase == "" || token == "" || !due {
 		return
 	}
-	e.pollSession(rundownID, apiBase, token)
+	e.pollSession(rundownID, apiBase, token, gen)
 }
 
-func (e *resolumeEngine) pollSession(rundownID int, apiBase, token string) {
+func (e *resolumeEngine) pollSession(rundownID int, apiBase, token string, gen uint64) {
 	url := fmt.Sprintf("%s/rundowns/%d/session", strings.TrimRight(apiBase, "/"), rundownID)
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
@@ -466,7 +493,10 @@ func (e *resolumeEngine) pollSession(rundownID int, apiBase, token string) {
 			nowServer = parsed
 		}
 	}
-	e.sync(ShowSync{
+	// Generation guard: a fresher sync (binding/segment/session change)
+	// landing while this request was in flight makes this response
+	// stale — drop it instead of rolling the engine back.
+	if !e.syncIfGen(gen, ShowSync{
 		SessionID:   snap.ID,
 		PositionSec: showElapsedSecEngine(snap, nowServer),
 		Running:     snap.Status == "running",
@@ -475,7 +505,9 @@ func (e *resolumeEngine) pollSession(rundownID int, apiBase, token string) {
 		SegmentID:   segID,
 		APIBase:     apiBase,
 		AccessToken: token,
-	}, time.Now())
+	}, time.Now()) {
+		e.debugLog("STALE-POLL-DROP rundown=%d seg=%d", rundownID, segID)
+	}
 }
 
 // showElapsedSecEngine mirrors the frontend's showElapsedSec: seconds since
@@ -521,9 +553,59 @@ func (e *resolumeEngine) resolvedMarkersLocked() []resolvedMarker {
 	return out
 }
 
+// syncAs is the local-edition debug-traced sync entry: every sync source
+// (engine self-poll, frontend push) is logged with its origin so segment
+// trigger issues can be traced in resolume-debug.log.
+//
+// Authority model: the engine's own REST poll ("poll") is the SOLE
+// authority for session/segment — the frontend socket snapshot can lag
+// the backend by many seconds (measured 7–16s in the field), so frontend
+// pushes ("frontend") have SegmentID/SessionID zeroed and only carry
+// binding credentials, rundown selection, position and running/paused.
+func (e *resolumeEngine) syncAs(source string, s ShowSync, now time.Time) {
+	e.debugLog("SYNC[%s] session=%d rundown=%d seg=%d pos=%.1f running=%v paused=%v", source, s.SessionID, s.RundownID, s.SegmentID, s.PositionSec, s.Running, s.Paused)
+	if source == "frontend" {
+		s.SegmentID = 0
+		s.SessionID = 0
+	}
+	e.sync(s, now)
+}
+
+func (e *resolumeEngine) debugLog(format string, args ...any) {
+	dir, err := os.UserConfigDir()
+	if err != nil || dir == "" {
+		return
+	}
+	path := filepath.Join(dir, "JSHOWMANAGEMENT", "resolume-debug.log")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s %s\n", time.Now().Format(time.RFC3339), fmt.Sprintf(format, args...))
+}
+
 func (e *resolumeEngine) sync(s ShowSync, now time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.syncLocked(s, now)
+}
+
+// syncIfGen applies a poll response only when no fresher sync changed
+// the binding/segment/session since the poll was dispatched. Returns
+// false when the response was stale and dropped.
+func (e *resolumeEngine) syncIfGen(gen uint64, s ShowSync, now time.Time) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.syncGen != gen {
+		return false
+	}
+	e.syncLocked(s, now)
+	return true
+}
+
+// syncLocked is sync's body; caller must hold e.mu.
+func (e *resolumeEngine) syncLocked(s ShowSync, now time.Time) {
 	// SessionID 0 means "no session known" (e.g. a heartbeat cleanup or a
 	// backend prime before any show sync) — it must never wipe counters
 	// accumulated by the real session.
@@ -532,6 +614,9 @@ func (e *resolumeEngine) sync(s ShowSync, now time.Time) {
 		e.firedCount = 0
 		e.lastFired = nil
 		e.lastSegFiredID = 0
+		e.prevSegmentID = 0
+		e.lastSegmentChangeAt = time.Time{}
+		e.syncGen++
 	}
 	if s.SessionID != 0 {
 		e.sessionID = s.SessionID
@@ -550,6 +635,9 @@ func (e *resolumeEngine) sync(s ShowSync, now time.Time) {
 		e.backendLoaded = false
 		e.backendMarkers = nil
 		e.lastFetch = time.Time{}
+		e.prevSegmentID = 0
+		e.lastSegmentChangeAt = time.Time{}
+		e.syncGen++
 	}
 	if strings.TrimSpace(s.APIBase) != "" {
 		e.apiBase = strings.TrimRight(s.APIBase, "/")
@@ -558,8 +646,20 @@ func (e *resolumeEngine) sync(s ShowSync, now time.Time) {
 		e.accessToken = s.AccessToken
 	}
 	if s.SegmentID > 0 && s.SegmentID != e.segmentID {
-		e.segmentID = s.SegmentID
-		e.segmentChanged = true
+		// Anti-flap: an instant A->B->A re-entry within 750ms of the last
+		// accepted change is a sync transient — keep the current segment
+		// (and its already-fired markers) instead of rolling back.
+		flap := e.prevSegmentID != 0 && s.SegmentID == e.prevSegmentID &&
+			!e.lastSegmentChangeAt.IsZero() && now.Sub(e.lastSegmentChangeAt) < 750*time.Millisecond
+		if !flap {
+			e.prevSegmentID = e.segmentID
+			e.segmentID = s.SegmentID
+			e.lastSegmentChangeAt = now
+			e.segmentChanged = true
+			e.syncGen++
+		} else {
+			e.debugLog("FLAP-SUPPRESS seg=%d (keep %d)", s.SegmentID, e.segmentID)
+		}
 	}
 }
 
@@ -1066,7 +1166,9 @@ func (a *App) TestTrigger(m ClipMapping) error {
 }
 
 func (a *App) SyncShowPosition(s ShowSync) {
-	a.resolume.sync(s, time.Now())
+	// Frontend pushes never move segment/session (socket snapshot lags
+	// REST); the engine poll is the sole segment authority.
+	a.resolume.syncAs("frontend", s, time.Now())
 }
 
 func (a *App) GetResolumeStatus() ResolumeStatus {
@@ -1078,6 +1180,20 @@ func (a *App) GetResolumeStatus() ResolumeStatus {
 // credentials needed to fetch backend markers.
 func (e *resolumeEngine) primeBackend(rundownID int, apiBase string, accessToken string) {
 	e.mu.Lock()
+	// Prime guard: while a show is live on the bound rundown, a prime
+	// for ANOTHER rundown (e.g. browsing the Resolume page) must not
+	// hijack the binding — refresh credentials only. Pre-show primes
+	// (not running) still rebind freely.
+	if e.running && e.backendRundownID != 0 && rundownID != e.backendRundownID {
+		if strings.TrimSpace(apiBase) != "" {
+			e.apiBase = strings.TrimRight(apiBase, "/")
+		}
+		if accessToken != "" {
+			e.accessToken = accessToken
+		}
+		e.mu.Unlock()
+		return
+	}
 	sid, pos, running, paused, seg := e.sessionID, e.lastPosition, e.running, e.paused, e.segmentID
 	e.mu.Unlock()
 	e.sync(ShowSync{

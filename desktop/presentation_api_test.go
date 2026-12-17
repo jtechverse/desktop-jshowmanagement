@@ -102,8 +102,17 @@ func TestStartPresentationPushesFramesToBackend(t *testing.T) {
 	writeSolidPNG(t, slide2, 800, 450)
 
 	m := newPresentationManager()
+	m.store = newMemKVStore()
 	m.client = srv.Client()
-	m.prep = &preparedDeck{title: "Deck Uji", sourceType: "pdf", files: []string{slide1, slide2}}
+	slide1Bytes, err := os.ReadFile(slide1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slide2Bytes, err := os.ReadFile(slide2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.prep = &preparedDeck{title: "Deck Uji", sourceType: "pdf", frames: [][]byte{slide1Bytes, slide2Bytes}}
 	app := &App{presentations: m}
 
 	state, err := app.StartPresentation(7, srv.URL+"/api", "tok123")
@@ -146,11 +155,20 @@ func TestFrameBytesCachePerSlide(t *testing.T) {
 	writeSolidPNG(t, b, 800, 450)
 
 	m := newPresentationManager()
-	first, err := m.frameBytes(0, a)
+	aBytes, err := os.ReadFile(a)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := m.frameBytes(0, a)
+	bBytes, err := os.ReadFile(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames := [][]byte{aBytes, bBytes}
+	first, err := m.frameBytes(0, frames)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := m.frameBytes(0, frames)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +176,7 @@ func TestFrameBytesCachePerSlide(t *testing.T) {
 		t.Fatal("second frameBytes call did not hit the cache")
 	}
 	// A different slide index must not collide with the cached entry.
-	other, err := m.frameBytes(1, b)
+	other, err := m.frameBytes(1, frames)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,26 +186,36 @@ func TestFrameBytesCachePerSlide(t *testing.T) {
 }
 
 // seedDeckCache writes a prepared-deck cache (as prepare() would after
-// rendering) for sourcePath and returns the slide files.
-func seedDeckCache(t *testing.T, sourcePath string) []string {
+// rendering) for sourcePath into a fresh in-memory store.
+func seedDeckCache(t *testing.T, sourcePath string) *memKVStore {
 	t.Helper()
-	dir, err := deckCacheDir(sourcePath)
+	key, err := deckCacheKey(sourcePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := t.TempDir()
 	f0 := filepath.Join(dir, "slide-000.jpg")
 	f1 := filepath.Join(dir, "slide-001.jpg")
 	writeSolidPNG(t, f0, 800, 450)
 	writeSolidPNG(t, f1, 800, 450)
-	meta := fmt.Sprintf(`{"title":"Deck Pulih","sourceType":"pdf","files":[%q,%q]}`, f0, f1)
-	if err := os.WriteFile(filepath.Join(dir, "deck.json"), []byte(meta), 0o644); err != nil {
+	b0, err := os.ReadFile(f0)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return []string{f0, f1}
+	b1, err := os.ReadFile(f1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := newMemKVStore()
+	meta := `{"title":"Deck Pulih","sourceType":"pdf","files":["slide-000.jpg","slide-001.jpg"]}`
+	if err := store.PutMany(map[string][]byte{
+		"decks/" + key + "/deck.json":       []byte(meta),
+		"decks/" + key + "/slide-000.jpg": b0,
+		"decks/" + key + "/slide-001.jpg": b1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return store
 }
 
 func TestResumePresentationRecoversLiveSession(t *testing.T) {
@@ -228,14 +256,14 @@ func TestResumePresentationRecoversLiveSession(t *testing.T) {
 	if err := os.WriteFile(pdfPath, minimalPDF("pulih"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	seedDeckCache(t, pdfPath)
+	seeded := seedDeckCache(t, pdfPath)
 
 	m := newPresentationManager()
 	m.client = srv.Client()
-	m.cacheRoot = t.TempDir() // isolate session.json
-	if err := os.WriteFile(m.sessionFilePath(), []byte(fmt.Sprintf(
+	m.store = seeded
+	if err := m.store.Put("presentation-session.json", []byte(fmt.Sprintf(
 		`{"backendId":42,"rundownId":7,"sourcePath":%q,"current":1,"slideCount":2,"apiBase":%q}`,
-		pdfPath, srv.URL+"/api")), 0o644); err != nil {
+		pdfPath, srv.URL+"/api"))); err != nil {
 		t.Fatal(err)
 	}
 	app := &App{presentations: m}
@@ -264,8 +292,8 @@ func TestResumePresentationRecoversLiveSession(t *testing.T) {
 	if err := app.EndPresentation(); err != nil {
 		t.Fatalf("EndPresentation: %v", err)
 	}
-	if _, err := os.Stat(m.sessionFilePath()); !os.IsNotExist(err) {
-		t.Fatalf("session record still exists after end (err=%v)", err)
+	if _, ok := m.store.Get("presentation-session.json"); ok {
+		t.Fatal("session record still exists after end")
 	}
 }
 
@@ -282,10 +310,10 @@ func TestResumePresentationStaleSessionIsCleared(t *testing.T) {
 
 	m := newPresentationManager()
 	m.client = srv.Client()
-	m.cacheRoot = t.TempDir()
-	if err := os.WriteFile(m.sessionFilePath(), []byte(fmt.Sprintf(
+	m.store = newMemKVStore()
+	if err := m.store.Put("presentation-session.json", []byte(fmt.Sprintf(
 		`{"backendId":42,"rundownId":7,"sourcePath":%q,"current":0,"slideCount":2,"apiBase":%q}`,
-		"C:/somewhere/deck.pdf", srv.URL+"/api")), 0o644); err != nil {
+		"C:/somewhere/deck.pdf", srv.URL+"/api"))); err != nil {
 		t.Fatal(err)
 	}
 	app := &App{presentations: m}
@@ -297,7 +325,7 @@ func TestResumePresentationStaleSessionIsCleared(t *testing.T) {
 	if state.Started || state.Resumed {
 		t.Fatalf("stale resume should not start: %+v", state)
 	}
-	if _, err := os.Stat(m.sessionFilePath()); !os.IsNotExist(err) {
-		t.Fatalf("stale session record not cleared (err=%v)", err)
+	if _, ok := m.store.Get("presentation-session.json"); ok {
+		t.Fatal("stale session record not cleared")
 	}
 }

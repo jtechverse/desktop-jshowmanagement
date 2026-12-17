@@ -100,7 +100,11 @@ type desktopAuthManager struct {
 	port        int
 	apiBase     string
 	sessionPath string
-	client      *http.Client
+	// store is the encrypted single-file container (data.jshow); the
+	// session blob lives there as entry "desktop-session.json". Nil in
+	// legacy/test constructions that set sessionPath directly.
+	store  kvStore
+	client *http.Client
 	// Single-flight restore: concurrent RestoreDesktopSession callers
 	// (boot restore racing an HTTP-401 interceptor refresh) share ONE
 	// backend refresh instead of presenting the same cookie twice — the
@@ -121,6 +125,7 @@ func newDesktopAuthManager() *desktopAuthManager {
 	}
 	return &desktopAuthManager{
 		sessionPath: filepath.Join(dir, "JSHOWMANAGEMENT", "desktop-session.json"),
+		store:       sharedStore(),
 		client:      &http.Client{Timeout: 15 * time.Second},
 	}
 }
@@ -259,15 +264,19 @@ func (m *desktopAuthManager) persistSessionLocked(cookie, apiBase string) {
 }
 
 func (m *desktopAuthManager) persistSession(cookie, apiBase string) {
-	if err := os.MkdirAll(filepath.Dir(m.sessionPath), 0o755); err != nil {
-		return
-	}
 	data, err := json.Marshal(desktopSessionFile{
 		Cookie:    protectSessionCookie(cookie),
 		APIBase:   apiBase,
 		UpdatedAt: time.Now().Format(time.RFC3339),
 	})
 	if err != nil {
+		return
+	}
+	if m.store != nil {
+		_ = m.store.Put("desktop-session.json", data)
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(m.sessionPath), 0o755); err != nil {
 		return
 	}
 	// Unique temp name: concurrent persists must never share (and corrupt)
@@ -279,10 +288,28 @@ func (m *desktopAuthManager) persistSession(cookie, apiBase string) {
 	_ = os.Rename(tmp, m.sessionPath)
 }
 
+// clearStoredSession removes the persisted session from the container
+// (and any legacy plain file).
+func (m *desktopAuthManager) clearStoredSession() {
+	if m.store != nil {
+		_ = m.store.Delete("desktop-session.json")
+	}
+	_ = os.Remove(m.sessionPath)
+}
+
 func (m *desktopAuthManager) loadSession() (desktopSessionFile, bool) {
-	data, err := os.ReadFile(m.sessionPath)
-	if err != nil {
-		return desktopSessionFile{}, false
+	var data []byte
+	if m.store != nil {
+		if stored, ok := m.store.Get("desktop-session.json"); ok {
+			data = stored
+		}
+	}
+	if len(data) == 0 {
+		raw, err := os.ReadFile(m.sessionPath)
+		if err != nil {
+			return desktopSessionFile{}, false
+		}
+		data = raw
 	}
 	var s desktopSessionFile
 	if json.Unmarshal(data, &s) != nil || s.Cookie == "" || s.APIBase == "" {
@@ -364,12 +391,12 @@ func (a *App) DesktopLogout() error {
 			}
 		}
 	}
-	_ = os.Remove(m.sessionPath)
+	m.clearStoredSession()
 	return nil
 }
 
 func (a *App) ClearDesktopSession() {
-	_ = os.Remove(a.desktopAuth.sessionPath)
+	a.desktopAuth.clearStoredSession()
 }
 
 // RestoreDesktopSession resumes the persisted session ONLY when it belongs
@@ -454,8 +481,8 @@ func (m *desktopAuthManager) restoreSessionOnce(apiBase string) (map[string]any,
 				continue
 			}
 			// The presented cookie is definitively dead (and still the one
-			// on disk): clear it so the next launch doesn't loop on it.
-			_ = os.Remove(m.sessionPath)
+			// stored): clear it so the next launch doesn't loop on it.
+			m.clearStoredSession()
 			return nil, nil
 		}
 		if status < 200 || status >= 300 {
