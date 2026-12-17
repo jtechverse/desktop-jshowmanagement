@@ -163,6 +163,13 @@ func renderPDFSlides(srcPath, outDir string) ([]string, error) {
 		chromedp.Flag("window-size", fmt.Sprintf("%d,%d", width, height)),
 		chromedp.Flag("force-device-scale-factor", "1"),
 		chromedp.Flag("hide-scrollbars", true),
+		// Clean-profile Edge/Chrome can stall on first-run/network
+		// heuristics; these flags keep headless starts deterministic.
+		chromedp.Flag("no-first-run", true),
+		chromedp.Flag("no-default-browser-check", true),
+		chromedp.Flag("disable-dev-shm-usage", true),
+		chromedp.Flag("disable-gpu", true),
+		chromedp.Flag("mute-audio", true),
 	)
 	allocCtx, cancelAlloc := chromedp.NewExecAllocator(ctx, opts...)
 	defer cancelAlloc()
@@ -175,15 +182,23 @@ func renderPDFSlides(srcPath, outDir string) ([]string, error) {
 		if _, err := chromedp.Run(browserCtx, chromedp.Navigate(pageURL)); err != nil {
 			return nil, fmt.Errorf("gagal merender halaman %d: %w", page, err)
 		}
-		if _, err := chromedp.Run(browserCtx, chromedp.Poll[chromedp.Void]("window.__ready === true",
-			chromedp.WithPollingInterval(200*time.Millisecond),
-			chromedp.WithPollingTimeout(90*time.Second),
-		)); err != nil {
-			return nil, fmt.Errorf("gagal merender halaman %d: %w", page, err)
-		}
-		pdfErr, _ := chromedp.Run(browserCtx, chromedp.Evaluate[string]("window.__pdfError || ''"))
-		if pdfErr != "" {
-			return nil, fmt.Errorf("gagal merender halaman %d: %s", page, pdfErr)
+		// Manual readiness loop: immune to rAF throttling in headless
+		// Edge/Chrome, and surfaces the harness's own JS error fast
+		// instead of an opaque poll timeout.
+		deadline := time.Now().Add(180 * time.Second)
+		for {
+			pdfErr, _ := chromedp.Run(browserCtx, chromedp.Evaluate[string]("window.__pdfError || ''"))
+			if pdfErr != "" {
+				return nil, fmt.Errorf("gagal merender halaman %d: %s", page, pdfErr)
+			}
+			ready, _ := chromedp.Run(browserCtx, chromedp.Evaluate[bool]("window.__ready === true"))
+			if ready {
+				break
+			}
+			if time.Now().After(deadline) {
+				return nil, fmt.Errorf("gagal merender halaman %d: timeout menunggu render PDF", page)
+			}
+			time.Sleep(300 * time.Millisecond)
 		}
 		buf, err := chromedp.Run(browserCtx, chromedp.FullScreenshot(90))
 		if err != nil {
