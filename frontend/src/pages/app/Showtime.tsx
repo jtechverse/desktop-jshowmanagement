@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   Ban,
   Check,
+  Copy,
   FileBarChart2,
   LightbulbOff,
   Loader2,
@@ -35,7 +36,7 @@ import {
 import { Skeleton, Spinner } from '@/components/ui/feedback';
 import { Input, Label, Textarea } from '@/components/ui/input';
 import { api, API_BASE_URL, apiErrorCode, apiErrorMessage } from '@/lib/api';
-import { stageMonitorUrl } from '@/lib/monitor';
+import { copyText, outputWebUrl, stageMonitorUrl } from '@/lib/monitor';
 import { useAuthStore } from '@/stores/auth';
 import { getAccessToken } from '@/lib/token';
 import { useIsDesktopApp } from '@/lib/platform';
@@ -63,10 +64,11 @@ export function ShowtimePage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [stopOpen, setStopOpen] = useState(false);
   const [presDisableOpen, setPresDisableOpen] = useState(false);
-  const [cueOpen, setCueOpen] = useState(false);
-  const [cueText, setCueText] = useState('');
+  const [prompterDraft, setPrompterDraft] = useState('');
   const [outputOpen, setOutputOpen] = useState(false);
   const [outputUrl, setOutputUrl] = useState<string | null>(null);
+  const [outputsList, setOutputsList] = useState<PingOutputOption[]>([]);
+  const [outputsLoading, setOutputsLoading] = useState(false);
   const [resolumeStatusText, setResolumeStatusText] = useState<string | null>(null);
   const [resolumeState, setResolumeState] = useState<ResolumeStateInfo | null>(null);
   const [prodDraft, setProdDraft] = useState('');
@@ -75,6 +77,7 @@ export function ShowtimePage() {
   const [readySegmentIndex, setReadySegmentIndex] = useState<number | null>(null);
   const prodFocusedRef = useRef(false);
   const techFocusedRef = useRef(false);
+  const prompterFocusedRef = useRef(false);
   const [presCurrent, setPresCurrent] = useState<PresentationCurrent | null>(null);
   const [presFrameUrl, setPresFrameUrl] = useState<string | null>(null);
   const presSeqRef = useRef(0);
@@ -107,6 +110,23 @@ export function ShowtimePage() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const loadOutputsList = useCallback(async () => {
+    setOutputsLoading(true);
+    try {
+      const res = await api.get<PingOutputOption[]>(`/rundowns/${rundownId}/outputs`);
+      setOutputsList(res.data);
+    } catch {
+      setOutputsList([]);
+    } finally {
+      setOutputsLoading(false);
+    }
+  }, [rundownId]);
+
+  useEffect(() => {
+    if (outputOpen) void loadOutputsList();
+  }, [outputOpen, loadOutputsList]);
+
   const detailRef = useRef<RundownDetail | null>(null);
   detailRef.current = detail;
   const currentUserIdRef = useRef<number | undefined>(undefined);
@@ -243,7 +263,8 @@ export function ShowtimePage() {
     if (!s) return;
     if (!prodFocusedRef.current) setProdDraft(s.notes ?? '');
     if (!techFocusedRef.current) setTechDraft(s.avNotes ?? '');
-  }, [snapshot?.segment?.id, snapshot?.segment?.notes, snapshot?.segment?.avNotes]);
+    if (!prompterFocusedRef.current) setPrompterDraft(s.prompterText ?? '');
+  }, [snapshot?.segment?.id, snapshot?.segment?.notes, snapshot?.segment?.avNotes, snapshot?.segment?.prompterText]);
 
   // Resolume composition state (blackout / master mute): initial fetch,
   // realtime pushes, and a slow poll as fallback while the show runs.
@@ -531,6 +552,7 @@ export function ShowtimePage() {
     try {
       const res = await api.post<{ urlPath: string }>(`/rundowns/${rundownId}/outputs`, {});
       setOutputUrl(stageMonitorUrl(res.data.urlPath));
+      void loadOutputsList();
     } catch (err) {
       toast.error(apiErrorMessage(err, 'Gagal membuat link monitor.'));
     } finally {
@@ -544,6 +566,7 @@ export function ShowtimePage() {
       await api.patch(`/rundowns/${rundownId}/segments/current/notes`, {
         notes: prodDraft.trim() ? prodDraft : null,
         avNotes: techDraft.trim() ? techDraft : null,
+        prompterText: prompterDraft,
       });
       toast.success('Catatan live diperbarui di semua layar');
       void loadSession();
@@ -559,7 +582,17 @@ export function ShowtimePage() {
     name: string | null;
     displayMode: string;
     revokedAt: string | null;
+    urlPath?: string | null;
+    token?: string | null;
   }
+  const OUTPUT_MODE_LABELS: Record<string, string> = {
+    rundown: 'Rundown',
+    prompter: 'Prompter',
+    prod_notes: 'Catatan Produksi',
+    tech_notes: 'Catatan Teknis',
+    presentation: 'Presentasi',
+    pip: 'Presentasi + PiP',
+  };
   const applyPingSelected = (ids: number[]) => {
     pingSelectedRef.current = ids;
     setPingSelected(ids);
@@ -590,7 +623,7 @@ export function ShowtimePage() {
     }
   };
 
-  const stopPingHold = () => {
+  const stopPing = () => {
     if (!pingHoldingRef.current) return;
     pingHoldingRef.current = false;
     setPingHolding(false);
@@ -601,7 +634,7 @@ export function ShowtimePage() {
     void sendPing(false);
   };
 
-  const startPingHold = () => {
+  const startPing = () => {
     if (pingSelectedRef.current.length === 0 || pingHoldingRef.current) return;
     pingHoldingRef.current = true;
     setPingHolding(true);
@@ -611,12 +644,22 @@ export function ShowtimePage() {
     }, 5000);
   };
 
+  // Toggle semantics: one tap turns the overlay on (kept alive by the
+  // 5s refresh above), the next tap turns it off immediately.
+  const togglePing = () => {
+    if (pingHoldingRef.current) stopPing();
+    else startPing();
+  };
+
   const togglePingOutput = (id: number) => {
     applyPingSelected(
       pingSelectedRef.current.includes(id)
         ? pingSelectedRef.current.filter((x) => x !== id)
         : [...pingSelectedRef.current, id],
     );
+    // While the ping is toggled on, retarget it to the new selection
+    // (deselected monitors expire on their own within the 15s TTL).
+    if (pingHoldingRef.current) void sendPing(true);
   };
 
   const toggleAutoNext = async () => {
@@ -651,20 +694,6 @@ export function ShowtimePage() {
       setResolumeState(res.data);
     } catch (err) {
       toast.error(apiErrorMessage(err, 'Gagal mengirim perintah ke Resolume.'));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const saveCue = async () => {
-    setBusy('cue');
-    try {
-      await api.patch(`/rundowns/${rundownId}/segments/current/text`, { prompterText: cueText });
-      toast.success('Teks prompter diperbarui live');
-      setCueOpen(false);
-      void loadSession();
-    } catch (err) {
-      toast.error(apiErrorMessage(err, 'Gagal menyimpan teks prompter.'));
     } finally {
       setBusy(null);
     }
@@ -928,21 +957,6 @@ export function ShowtimePage() {
           ) : null}
 
           {canControl && snapshot.status === 'running' && (
-            <div className="flex flex-wrap gap-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setCueText(seg?.prompterText ?? '');
-                  setCueOpen(true);
-                }}
-              >
-                <ScrollText /> Ubah teks prompter live
-              </Button>
-            </div>
-          )}
-
-          {canControl && snapshot.status === 'running' && (
             <div className="space-y-3">
               {readyUserIds.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2 rounded-xl border border-success/40 bg-success/10 px-3.5 py-2.5 text-sm" role="status">
@@ -954,6 +968,22 @@ export function ShowtimePage() {
                   ))}
                 </div>
               )}
+              <div className="space-y-1.5 rounded-xl border border-border bg-background/40 p-3.5">
+                <Label htmlFor="live-prompter-text">Teks prompter — Cue MC (live)</Label>
+                <Textarea
+                  id="live-prompter-text"
+                  rows={3}
+                  value={prompterDraft}
+                  onFocus={() => {
+                    prompterFocusedRef.current = true;
+                  }}
+                  onBlur={() => {
+                    prompterFocusedRef.current = false;
+                  }}
+                  onChange={(e) => setPrompterDraft(e.target.value)}
+                  placeholder="Teks yang dibaca MC pada segmen ini — langsung tampil di prompter & stage monitor…"
+                />
+              </div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5 rounded-xl border border-border bg-background/40 p-3.5">
                   <Label htmlFor="live-prod-notes">Catatan produksi (live)</Label>
@@ -1154,29 +1184,10 @@ export function ShowtimePage() {
         onConfirm={() => void doStop()}
       />
 
-      <Dialog open={cueOpen} onOpenChange={setCueOpen}>
-        <DialogContent className="max-w-xl">
-          <DialogHeader>
-            <DialogTitle>Ubah teks prompter live</DialogTitle>
-            <DialogDescription>Perubahan langsung tampil di layar prompter MC dan stage monitor.</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-2">
-            <Label htmlFor="live-cue">Teks prompter segmen aktif</Label>
-            <Textarea id="live-cue" rows={6} value={cueText} onChange={(e) => setCueText(e.target.value)} />
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setCueOpen(false)}>Batal</Button>
-            <Button onClick={() => void saveCue()} disabled={busy === 'cue'}>
-              {busy === 'cue' && <Spinner />} Simpan live
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
       <Dialog
         open={pingOpen}
         onOpenChange={(open) => {
-          if (!open) stopPingHold();
+          if (!open) stopPing();
           setPingOpen(open);
         }}
       >
@@ -1244,47 +1255,83 @@ export function ShowtimePage() {
             <Button
               type="button"
               size="lg"
-              className={cn('w-full touch-none select-none', pingHolding && 'brightness-150')}
+              className={cn('w-full select-none', pingHolding && 'brightness-150')}
               variant={pingHolding ? 'destructive' : 'default'}
               disabled={pingSelected.length === 0}
-              onPointerDown={(e) => {
-                e.preventDefault();
-                startPingHold();
-              }}
-              onPointerUp={stopPingHold}
-              onPointerLeave={stopPingHold}
-              onPointerCancel={stopPingHold}
-              onContextMenu={(e) => e.preventDefault()}
+              onClick={() => togglePing()}
+              aria-pressed={pingHolding}
             >
-              <Siren /> {pingHolding ? 'PING TERKIRIM — lepaskan untuk berhenti' : 'TAHAN untuk mengirim PING'}
+              <Siren /> {pingHolding ? 'Matikan ping' : 'Aktifkan ping'}
             </Button>
             <p className="text-center text-xs text-muted-foreground">
               {pingSelected.length === 0
                 ? 'Pilih minimal satu stage monitor.'
-                : `${pingSelected.length} monitor dipilih${pingHolding ? ' — ping aktif' : ''}.`}
+                : `${pingSelected.length} monitor dipilih${pingHolding ? ' — ping aktif, ketuk lagi untuk mematikan' : ''}.`}
             </p>
           </div>
         </DialogContent>
       </Dialog>
 
       <Dialog open={outputOpen} onOpenChange={setOutputOpen}>
-        <DialogContent>
+        <DialogContent className="max-w-xl">
           <DialogHeader>
             <DialogTitle>Stage monitor</DialogTitle>
-            <DialogDescription>Buat link baru untuk TV/laptop panggung. Link hanya tampil sekali — salin sekarang dan kelola sisanya dari tab Stage Monitor di editor.</DialogDescription>
+            <DialogDescription>Buat link baru untuk TV/laptop panggung, atau salin ulang link monitor yang sudah ada.</DialogDescription>
           </DialogHeader>
-          {outputUrl ? (
-            <div className="flex gap-2">
-              <Input readOnly value={outputUrl} aria-label="Link stage monitor" />
-              <Button variant="secondary" onClick={() => void navigator.clipboard?.writeText(outputUrl).then(() => toast.success('Link disalin'))}>
-                Salin
-              </Button>
-            </div>
-          ) : (
+          <div className="space-y-4">
             <Button onClick={() => void createOutput()} disabled={creatingOutput} className="w-full">
               {creatingOutput && <Spinner />} Buat link stage monitor baru
             </Button>
-          )}
+            {outputUrl && (
+              <div className="flex gap-2">
+                <Input readOnly value={outputUrl} aria-label="Link stage monitor baru" />
+                <Button
+                  variant="secondary"
+                  onClick={async () => {
+                    const ok = await copyText(outputUrl);
+                    if (ok) toast.success('Link disalin');
+                    else toast.error('Gagal menyalin link.');
+                  }}
+                >
+                  Salin
+                </Button>
+              </div>
+            )}
+            <div className="space-y-2">
+              <p className="text-sm font-semibold">Monitor yang sudah ada</p>
+              {outputsLoading ? (
+                <p className="text-sm text-muted-foreground" role="status">Memuat daftar monitor…</p>
+              ) : outputsList.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
+                  Belum ada stage monitor untuk rundown ini. Buat link baru lewat tombol di atas.
+                </p>
+              ) : (
+                outputsList.map((o) => (
+                  <div key={o.id} className="flex items-center gap-3 rounded-xl border border-border px-3.5 py-2.5">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium">{o.name?.trim() || `Monitor ${o.id}`}</p>
+                      <p className="text-xs text-muted-foreground">{OUTPUT_MODE_LABELS[o.displayMode] ?? o.displayMode}</p>
+                    </div>
+                    {o.revokedAt ? (
+                      <Badge variant="destructive">Dicabut</Badge>
+                    ) : (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={async () => {
+                          const ok = await copyText(outputWebUrl(o));
+                          if (ok) toast.success('Link disalin');
+                          else toast.error('Gagal menyalin link.');
+                        }}
+                      >
+                        <Copy /> Salin link
+                      </Button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setOutputOpen(false)}>Tutup</Button>
           </DialogFooter>

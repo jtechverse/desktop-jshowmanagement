@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   Copy,
+  Download,
   FileUp,
   Link2,
   ExternalLink,
@@ -37,7 +38,7 @@ import { FieldError, Skeleton, Spinner } from '@/components/ui/feedback';
 import { Input, Label, Textarea } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { api, API_BASE_URL, apiErrorCode, apiErrorMessage } from '@/lib/api';
-import { stageMonitorUrl } from '@/lib/monitor';
+import { copyText, outputWebUrl, stageMonitorUrl } from '@/lib/monitor';
 import { useAuthStore } from '@/stores/auth';
 import type {
   CrewMember,
@@ -399,6 +400,124 @@ export function EditorPage() {
       void load();
     } catch (err) {
       setImportError(apiErrorMessage(err, 'Impor gagal.'));
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  /** Excel duration cell: seconds number, m:ss / h:mm:ss text, or an
+   *  Excel time fraction (5:00 stored as a time value). */
+  const parseExcelDuration = (cell: unknown): number | null => {
+    if (typeof cell === 'number' && Number.isFinite(cell)) {
+      // Excel time fractions are day-based: 0.00347 = 5 minutes.
+      if (cell > 0 && cell < 1) return Math.round(cell * 86400);
+      return Math.trunc(cell);
+    }
+    if (cell instanceof Date) {
+      return cell.getUTCHours() * 3600 + cell.getUTCMinutes() * 60 + cell.getUTCSeconds();
+    }
+    if (typeof cell === 'string') {
+      const direct = parseCsvDuration(cell);
+      if (direct !== null) return direct;
+      const hms = cell.trim().match(/^(\d+):(\d{1,2}):(\d{1,2})$/);
+      if (hms) return Number(hms[1]) * 3600 + Number(hms[2]) * 60 + Number(hms[3]);
+    }
+    return null;
+  };
+
+  const downloadImportTemplate = async () => {
+    try {
+      const XLSX = await import('xlsx');
+      const headers = [
+        'Judul Segmen',
+        'Durasi (detik atau m:ss)',
+        'Kategori',
+        'PIC',
+        'Teks Prompter (Cue MC)',
+        'Catatan Produksi',
+        'Catatan Teknis (Videotron & Lighting)',
+      ];
+      const contoh: unknown[][] = [
+        ['Opening & Sambutan', 300, 'MC', 'Andini', 'Selamat datang para hadirin sekalian...', 'Siapkan LED backdrop opening', 'Fade in lighting panggung utama'],
+        ['Keynote Speaker', '20:00', 'Speaker', 'Budi Santoso', 'Sambut pembicara kita...', '', 'Sorot fokus ke pembicara'],
+        ['Awarding', 600, 'MC', '', '', 'Siapkan piala di meja awarding', ''],
+      ];
+      const ws = XLSX.utils.aoa_to_sheet([headers, ...contoh]);
+      ws['!cols'] = [{ wch: 28 }, { wch: 24 }, { wch: 14 }, { wch: 18 }, { wch: 36 }, { wch: 32 }, { wch: 38 }];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Segmen');
+      const petunjuk = XLSX.utils.aoa_to_sheet([
+        ['PETUNJUK IMPOR SEGMEN'],
+        [''],
+        ['1. Isi data mulai baris ke-2 pada sheet "Segmen". Baris judul (header) jangan dihapus.'],
+        ['2. Durasi boleh angka detik (600) atau format menit:detik (10:00).'],
+        ['3. Kolom Teks Prompter, Catatan Produksi, dan Catatan Teknis boleh dikosongkan.'],
+        ['4. Setiap baris menjadi satu segmen yang ditambahkan di akhir rundown.'],
+        ['5. Baris dengan judul kosong atau durasi tidak valid akan menggagalkan impor — perbaiki dulu.'],
+      ]);
+      petunjuk['!cols'] = [{ wch: 100 }];
+      XLSX.utils.book_append_sheet(wb, petunjuk, 'Petunjuk');
+      XLSX.writeFile(wb, 'template-import-segmen.xlsx');
+      toast.success('Template impor Excel diunduh');
+    } catch {
+      toast.error('Gagal membuat template Excel.');
+    }
+  };
+
+  const importExcelFile = async (file: File) => {
+    setImportError(null);
+    setImporting(true);
+    try {
+      const XLSX = await import('xlsx');
+      const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+      const ws = wb.Sheets[wb.SheetNames[0] ?? ''];
+      if (!ws) throw new Error('File Excel tidak memiliki sheet data.');
+      const grid = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, raw: true, defval: '' });
+      const head = (grid[0] ?? []).map((c) => String(c).trim().toLowerCase());
+      const col = (...names: string[]) => head.findIndex((h) => names.some((n) => h.includes(n)));
+      let cTitle = col('judul', 'segmen', 'segment', 'title');
+      let cDur = col('durasi', 'duration');
+      let cCat = col('kategori', 'category');
+      let cPic = col('pic', 'penanggung');
+      let cPrompter = col('prompter', 'cue');
+      let cNotes = col('catatan produksi');
+      let cAv = col('teknis', 'videotron', 'lighting');
+      if (cTitle < 0 || cDur < 0) {
+        // No recognizable header: fall back to the template column order
+        // and treat the first row as data when it does not look like one.
+        cTitle = 0; cDur = 1; cCat = 2; cPic = 3; cPrompter = 4; cNotes = 5; cAv = 6;
+      }
+      const hasHeader = cTitle === head.findIndex((h) => h.includes('judul') || h.includes('segmen') || h.includes('title'));
+      const rows: Array<Record<string, unknown>> = [];
+      for (let i = hasHeader ? 1 : 0; i < grid.length; i++) {
+        const cells = grid[i] ?? [];
+        const title = String(cells[cTitle] ?? '').trim();
+        if (!title) continue;
+        const durationSec = parseExcelDuration(cells[cDur]);
+        if (durationSec === null || durationSec < 1) {
+          throw new Error(`Baris ${i + 1} (${title}) tidak valid: durasi harus angka detik atau format m:ss.`);
+        }
+        const text = (idx: number) => {
+          const v = idx >= 0 ? String(cells[idx] ?? '').trim() : '';
+          return v || null;
+        };
+        rows.push({
+          title,
+          durationSec,
+          category: text(cCat),
+          pic: text(cPic),
+          prompterText: text(cPrompter),
+          notes: text(cNotes),
+          avNotes: text(cAv),
+        });
+      }
+      if (!rows.length) throw new Error('Tidak ada baris segmen yang bisa diimpor. Unduh template dan isi dengan benar.');
+      const res = await api.post(`/rundowns/${rundownId}/segments/import`, { rows });
+      toast.success(`${res.data.imported} segmen diimpor dari Excel`);
+      setImportOpen(false);
+      void load();
+    } catch (err) {
+      setImportError(err instanceof Error && !(err as { response?: unknown }).response ? err.message : apiErrorMessage(err, 'Impor Excel gagal.'));
     } finally {
       setImporting(false);
     }
@@ -958,12 +1077,11 @@ export function EditorPage() {
                               size="icon"
                               className="h-7 w-7 shrink-0"
                               aria-label="Salin URL stage monitor"
-                              onClick={() =>
-                                void navigator.clipboard
-                                  ?.writeText(monitorUrl(o.urlPath!))
-                                  .then(() => toast.success('URL stage monitor disalin'))
-                                  .catch(() => toast.error('Gagal menyalin URL.'))
-                              }
+                              onClick={async () => {
+                                const ok = await copyText(outputWebUrl(o));
+                                if (ok) toast.success('URL stage monitor disalin');
+                                else toast.error('Gagal menyalin URL.');
+                              }}
                             >
                               <Copy />
                             </Button>
@@ -1079,11 +1197,37 @@ export function EditorPage() {
       <Dialog open={importOpen} onOpenChange={setImportOpen}>
         <DialogContent className="max-w-xl">
           <DialogHeader>
-            <DialogTitle>Impor segmen dari CSV</DialogTitle>
-            <DialogDescription>Satu segmen per baris: Judul, durasi (detik atau m:ss), kategori, PIC. Baris header opsional akan gagal — mulai langsung dari data.</DialogDescription>
+            <DialogTitle>Impor segmen</DialogTitle>
+            <DialogDescription>Impor dari file Excel atau tempel CSV. Segmen hasil impor ditambahkan di akhir rundown.</DialogDescription>
           </DialogHeader>
+          <div className="space-y-2 rounded-xl border border-dashed border-border p-3.5">
+            <p className="text-sm font-medium">Impor dari Excel (.xlsx)</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Kolom: Judul Segmen, Durasi, Kategori, PIC, Teks Prompter, Catatan Produksi, Catatan Teknis.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" onClick={() => void downloadImportTemplate()}>
+                <Download /> Unduh template Excel
+              </Button>
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-primary px-3.5 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90">
+                <Upload className="h-4 w-4" />
+                {importing ? 'Mengimpor…' : 'Pilih file Excel'}
+                <input
+                  type="file"
+                  accept=".xlsx,.xls"
+                  className="hidden"
+                  disabled={importing}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) void importExcelFile(f);
+                  }}
+                />
+              </label>
+            </div>
+          </div>
           <div className="space-y-2">
-            <Label htmlFor="import-text">Isi CSV</Label>
+            <Label htmlFor="import-text">Atau tempel CSV (Judul, durasi, kategori, PIC)</Label>
             <Textarea
               id="import-text"
               rows={7}
@@ -1111,12 +1255,14 @@ export function EditorPage() {
             <DialogDescription>Simpan link ini sekarang — token hanya tampil sekali dan tidak bisa dilihat kembali.</DialogDescription>
           </DialogHeader>
           <div className="flex gap-2">
-            <Input readOnly value={createdOutput ? monitorUrl(createdOutput.urlPath ?? `/m/${createdOutput.token}`) : ''} aria-label="Link stage monitor" />
+            <Input readOnly value={createdOutput ? outputWebUrl(createdOutput) : ''} aria-label="Link stage monitor" />
             <Button
               variant="secondary"
-              onClick={() => {
-                const url = monitorUrl(createdOutput?.urlPath ?? '');
-                void navigator.clipboard?.writeText(url).then(() => toast.success('Link disalin'));
+              onClick={async () => {
+                if (!createdOutput) return;
+                const ok = await copyText(outputWebUrl(createdOutput));
+                if (ok) toast.success('Link disalin');
+                else toast.error('Gagal menyalin link.');
               }}
             >
               <Copy /> Salin

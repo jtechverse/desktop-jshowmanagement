@@ -32,3 +32,44 @@ export function stageMonitorOrigin(): string {
 export function stageMonitorUrl(urlPath: string): string {
   return `${stageMonitorOrigin()}${urlPath}`;
 }
+
+/**
+ * Full stage-monitor URL for an output DTO. ALWAYS resolves through
+ * urlPath (or rebuilds `/m/<token>` from the plain token) — never
+ * returns the bare origin while the output has a token. (A previous
+ * copy handler fell back to '' and copied only the domain.)
+ */
+export function outputWebUrl(o: { urlPath?: string | null; token?: string | null }): string {
+  const path = o.urlPath ?? (o.token ? `/m/${o.token}` : '');
+  return stageMonitorUrl(path);
+}
+
+/**
+ * Clipboard write with a textarea fallback: the async Clipboard API is
+ * unavailable/rejected in some WebView2 contexts, which used to leave
+ * stale clipboard content behind. Returns whether the copy succeeded.
+ */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fall through to the legacy path
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.setAttribute('readonly', '');
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}

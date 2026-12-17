@@ -1,4 +1,4 @@
-import { ArrowLeft, Download, FileBarChart2 } from 'lucide-react';
+import { ArrowLeft, Download, FileBarChart2, FileSpreadsheet, FileText } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -10,6 +10,19 @@ import { RundownGoneState } from '@/components/RundownGoneState';
 import { api, apiErrorCode, apiErrorMessage } from '@/lib/api';
 import type { Report } from '@/lib/types';
 import { cn, formatDateTime, formatDuration } from '@/lib/utils';
+
+/** Human-readable duration for exports: "45 detik", "2 menit", "1 jam 15 menit". */
+function humanDuration(totalSec: number | null): string {
+  if (totalSec === null) return '—';
+  const sign = totalSec < 0 ? '-' : '';
+  const abs = Math.abs(Math.round(totalSec));
+  const h = Math.floor(abs / 3600);
+  const m = Math.floor((abs % 3600) / 60);
+  const s = abs % 60;
+  if (h > 0) return `${sign}${h} jam${m > 0 ? ` ${m} menit` : ''}`;
+  if (m > 0) return `${sign}${m} menit${s > 0 ? ` ${s} detik` : ''}`;
+  return `${sign}${s} detik`;
+}
 
 function driftLabel(drift: number | null): { text: string; className: string } {
   if (drift === null) return { text: '—', className: 'text-muted-foreground' };
@@ -68,6 +81,163 @@ export function ReportPage() {
     toast.success('CSV laporan diunduh');
   };
 
+  const exportExcel = async () => {
+    if (!report) return;
+    try {
+      const XLSX = await import('xlsx');
+      const rows: unknown[][] = [
+        ['LAPORAN SHOW — JSHOWMANAGEMENT'],
+        [`Rundown: ${report.title}`],
+        [`Sesi mulai: ${report.startedAt ? formatDateTime(report.startedAt) : 'Belum ada sesi'}`],
+        [`Status: ${report.status}`],
+        [],
+        ['Posisi', 'Segmen', 'Terjadwal', 'Aktual', 'Jeda/HOLD', 'Selisih', 'Percobaan', 'Mulai aktual', 'Selesai aktual'],
+        ...report.segments.map((s) => [
+          s.position + 1,
+          s.title,
+          humanDuration(s.scheduledSec),
+          s.actualSec === null ? '—' : humanDuration(s.actualSec),
+          s.pauseSec ? humanDuration(s.pauseSec) : '—',
+          s.driftSec === null ? '—' : humanDuration(s.driftSec),
+          s.attempts,
+          s.startedAt ? formatDateTime(s.startedAt) : 'Belum jalan',
+          s.endedAt ? formatDateTime(s.endedAt) : '',
+        ]),
+        [],
+        [
+          'TOTAL',
+          '',
+          humanDuration(report.totals.scheduledSec),
+          report.totals.actualSec === null ? '—' : humanDuration(report.totals.actualSec),
+          humanDuration(report.totals.pauseSec),
+          report.totals.driftSec === null ? '—' : humanDuration(report.totals.driftSec),
+          '',
+          '',
+          '',
+        ],
+      ];
+      const ws = XLSX.utils.aoa_to_sheet(rows);
+      ws['!cols'] = [{ wch: 8 }, { wch: 34 }, { wch: 16 }, { wch: 16 }, { wch: 14 }, { wch: 16 }, { wch: 10 }, { wch: 22 }, { wch: 22 }];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Laporan Show');
+      XLSX.writeFile(wb, `laporan-show-${rundownId}.xlsx`);
+      toast.success('Excel laporan diunduh');
+    } catch {
+      toast.error('Gagal membuat Excel laporan.');
+    }
+  };
+
+  const exportPdf = async () => {
+    if (!report) return;
+    try {
+      const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib');
+      const doc = await PDFDocument.create();
+      const regular = await doc.embedFont(StandardFonts.Helvetica);
+      const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+      let logo: Awaited<ReturnType<typeof doc.embedPng>> | null = null;
+      try {
+        const res = await fetch('/logo.png');
+        if (res.ok) logo = await doc.embedPng(await res.arrayBuffer());
+      } catch {
+        logo = null;
+      }
+      const W = 595;
+      const H = 842;
+      const M = 42;
+      const ink = rgb(0.09, 0.09, 0.11);
+      const gray = rgb(0.38, 0.38, 0.42);
+      const orange = rgb(1, 0.42, 0);
+      const pages: ReturnType<typeof doc.addPage>[] = [];
+      let page = doc.addPage([W, H]);
+      pages.push(page);
+      let y = H - M;
+      // Header on page 1
+      if (logo) {
+        const scale = 52 / logo.height;
+        const w = logo.width * scale;
+        const h = logo.height * scale;
+        page.drawImage(logo, { x: M, y: y - h, width: w, height: h });
+      }
+      const tx = logo ? M + 64 : M;
+      page.drawText('JSHOWMANAGEMENT', { x: tx, y: y - 18, size: 19, font: bold, color: ink });
+      page.drawText(report.title, { x: tx, y: y - 40, size: 13, font: regular, color: gray });
+      y -= 92;
+      page.drawText('LAPORAN SHOW', { x: M, y, size: 15, font: bold, color: ink });
+      y -= 20;
+      const meta = [
+        `Sesi mulai: ${report.startedAt ? formatDateTime(report.startedAt) : 'Belum ada sesi'} · Status: ${report.status} · Total segmen: ${report.segments.length}`,
+        `Total terjadwal: ${humanDuration(report.totals.scheduledSec)} · Total aktual: ${report.totals.actualSec === null ? '—' : humanDuration(report.totals.actualSec)} · Total HOLD: ${humanDuration(report.totals.pauseSec)} · Selisih akhir: ${driftLabel(report.totals.driftSec).text}`,
+      ];
+      for (const line of meta) {
+        page.drawText(line, { x: M, y, size: 10, font: regular, color: gray });
+        y -= 16;
+      }
+      y -= 8;
+      page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: 1.4, color: orange });
+      y -= 24;
+      const cols = [
+        { label: 'Pos', x: M, w: 30 },
+        { label: 'Segmen', x: M + 34, w: 196 },
+        { label: 'Terjadwal', x: M + 234, w: 82 },
+        { label: 'Aktual', x: M + 318, w: 78 },
+        { label: 'HOLD', x: M + 398, w: 62 },
+        { label: 'Selisih', x: M + 462, w: 60 },
+      ];
+      const drawHead = () => {
+        for (const c of cols) page.drawText(c.label.toUpperCase(), { x: c.x, y, size: 9, font: bold, color: gray });
+        y -= 8;
+        page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: 0.6, color: rgb(0.75, 0.75, 0.78) });
+        y -= 16;
+      };
+      drawHead();
+      for (const s of report.segments) {
+        if (y < 64) {
+          page = doc.addPage([W, H]);
+          pages.push(page);
+          y = H - M;
+          drawHead();
+        }
+        const vals = [
+          String(s.position + 1),
+          s.title.length > 42 ? `${s.title.slice(0, 41)}…` : s.title,
+          humanDuration(s.scheduledSec),
+          s.actualSec === null ? '—' : humanDuration(s.actualSec),
+          s.pauseSec ? humanDuration(s.pauseSec) : '—',
+          s.driftSec === null ? '—' : humanDuration(s.driftSec),
+        ];
+        cols.forEach((c, i) => {
+          page.drawText(vals[i] ?? '', { x: c.x, y, size: 10, font: i === 1 ? bold : regular, color: ink });
+        });
+        y -= 18;
+      }
+      y -= 6;
+      page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: 1.2, color: orange });
+      y -= 20;
+      const totalLine = `TOTAL — Terjadwal: ${humanDuration(report.totals.scheduledSec)} · Aktual: ${report.totals.actualSec === null ? '—' : humanDuration(report.totals.actualSec)} · HOLD: ${humanDuration(report.totals.pauseSec)} · Selisih: ${driftLabel(report.totals.driftSec).text}`;
+      page.drawText(totalLine, { x: M, y, size: 10.5, font: bold, color: ink });
+      pages.forEach((p, idx) => {
+        p.drawText(`JSHOWMANAGEMENT · Laporan show — Halaman ${idx + 1} dari ${pages.length}`, {
+          x: M,
+          y: 28,
+          size: 8.5,
+          font: regular,
+          color: gray,
+        });
+      });
+      const bytes = await doc.save();
+      const blob = new Blob([bytes as unknown as BlobPart], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `laporan-show-${rundownId}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success('PDF laporan diunduh');
+    } catch {
+      toast.error('Gagal membuat PDF laporan.');
+    }
+  };
+
   if (loading) {
     return (
       <div className="space-y-4">
@@ -104,9 +274,17 @@ export function ReportPage() {
           </p>
         </div>
         <Badge variant={report.status === 'finished' ? 'success' : report.status === 'running' ? 'live' : 'secondary'}>{report.status}</Badge>
-        <Button variant="outline" onClick={exportCsv} disabled={!report.segments.length}>
-          <Download /> Ekspor CSV
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={exportCsv} disabled={!report.segments.length}>
+            <Download /> Ekspor CSV
+          </Button>
+          <Button variant="outline" onClick={() => void exportExcel()} disabled={!report.segments.length}>
+            <FileSpreadsheet /> Ekspor Excel
+          </Button>
+          <Button onClick={() => void exportPdf()} disabled={!report.segments.length}>
+            <FileText /> Ekspor PDF
+          </Button>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
