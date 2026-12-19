@@ -98,7 +98,7 @@ export interface ResolumeStatus {
 
 function bindings(): WailsDesktopApp {
   const app = window.go?.main?.App;
-  if (!app) throw new Error('Fitur Resolume hanya tersedia di aplikasi desktop JSHOWMANAGEMENT.');
+  if (!app) throw new Error('Fitur Resolume hanya tersedia di aplikasi desktop JShow Sync.');
   return app;
 }
 

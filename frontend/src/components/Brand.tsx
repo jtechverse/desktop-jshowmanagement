@@ -5,7 +5,7 @@ export function BrandMark({ className }: { className?: string }) {
   return (
     <img
       src="/logo.png"
-      alt="JSHOWMANAGEMENT"
+      alt="JShow Sync"
       className={cn('h-9 w-9 rounded-[22%] object-contain', className)}
       draggable={false}
     />
@@ -22,10 +22,10 @@ export function Brand({ compact = false, className }: { compact?: boolean; class
         draggable={false}
       />
       {compact ? (
-        <span className="sr-only">JSHOWMANAGEMENT</span>
+        <span className="sr-only">JShow Sync</span>
       ) : (
         <span className="font-display text-base font-bold tracking-tight text-foreground">
-          JSHOW<span className="text-brand-gradient">MANAGEMENT</span>
+          JShow<span className="text-brand-gradient"> Sync</span>
         </span>
       )}
     </span>

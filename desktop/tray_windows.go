@@ -25,10 +25,10 @@ func startTray(app *App) {
 			if len(trayIcon) > 0 {
 				systray.SetIcon(trayIcon)
 			}
-			systray.SetTitle("JSHOWMANAGEMENT")
-			systray.SetTooltip("JSHOWMANAGEMENT — aplikasi tetap berjalan di latar belakang")
+			systray.SetTitle("JShow Sync")
+			systray.SetTooltip("JShow Sync — aplikasi tetap berjalan di latar belakang")
 
-			openItem := systray.AddMenuItem("Buka JSHOWMANAGEMENT", "Tampilkan jendela aplikasi")
+			openItem := systray.AddMenuItem("Buka JShow Sync", "Tampilkan jendela aplikasi")
 			systray.AddSeparator()
 			quitItem := systray.AddMenuItem("Keluar", "Tutup aplikasi sepenuhnya")
 

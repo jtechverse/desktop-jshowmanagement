@@ -198,7 +198,7 @@ export function PresentationPage() {
             </span>
             <h2 className="mt-4 font-display text-xl font-bold">Hanya di aplikasi desktop</h2>
             <p className="mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">
-              Playback PPT/PDF berjalan lokal di aplikasi desktop JSHOWMANAGEMENT (Go + Wails): file dirender
+              Playback PPT/PDF berjalan lokal di aplikasi desktop JShow Sync (Go + Wails): file dirender
               menjadi gambar slide di komputer operator, lalu frame slide dikirim realtime ke web dan stage
               monitor. Buka halaman ini dari aplikasi desktop untuk memutar presentasi.
             </p>

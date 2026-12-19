@@ -197,7 +197,7 @@ func (a *App) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 	if a.ctx != nil {
 		wailsruntime.EventsEmit(a.ctx, "desktop-auth-complete", payload)
 	}
-	writeDesktopAuthHTML(w, http.StatusOK, true, "Login berhasil", "Kamu sudah bisa kembali ke aplikasi JSHOWMANAGEMENT dan menutup tab ini.")
+	writeDesktopAuthHTML(w, http.StatusOK, true, "Login berhasil", "Kamu sudah bisa kembali ke aplikasi JShow Sync dan menutup tab ini.")
 }
 
 func (a *App) emitDesktopAuthError(message string) {
@@ -401,7 +401,7 @@ func (a *App) ClearDesktopSession() {
 
 // RestoreDesktopSession resumes the persisted session ONLY when it belongs
 // to the server the frontend is currently pointing at (production vs a
-// SERVER JSHOWMANAGEMENT LOKAL instance). A stored session for another
+// SERVER JShow Sync LOKAL instance). A stored session for another
 // server is left untouched on disk but never presented here.
 func (a *App) RestoreDesktopSession(apiBase string) (map[string]any, error) {
 	m := a.desktopAuth

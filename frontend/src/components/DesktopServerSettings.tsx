@@ -31,7 +31,7 @@ async function probeApiBase(apiBase: string): Promise<boolean> {
 
 /**
  * Desktop-only server picker: keep using the production platform, or point
- * this desktop app at a SERVER JSHOWMANAGEMENT LOKAL instance on the LAN
+ * this desktop app at a SERVER JShow Sync LOKAL instance on the LAN
  * (host/IP + port of the device running it). Switching signs out of the
  * previous server first — accounts and sessions are per-server.
  */
@@ -60,7 +60,7 @@ export function DesktopServerSettings({
       const list = await fn();
       const first = list?.[0];
       if (!first) {
-        setError('Tidak ada server lokal yang terdeteksi di jaringan ini. Pastikan SERVER JSHOWMANAGEMENT LOKAL sedang berjalan, lalu coba lagi.');
+        setError('Tidak ada server lokal yang terdeteksi di jaringan ini. Pastikan SERVER JShow Sync LOKAL sedang berjalan, lalu coba lagi.');
         return;
       }
       const origin = `http://${first.ip}:${first.webPort}`;
@@ -95,7 +95,7 @@ export function DesktopServerSettings({
       if (!(await probeApiBase(apiBase))) {
         setError(
           nextOrigin
-            ? 'Server lokal tidak terjangkau. Periksa IP/port dan pastikan SERVER JSHOWMANAGEMENT LOKAL sedang berjalan di jaringan yang sama.'
+            ? 'Server lokal tidak terjangkau. Periksa IP/port dan pastikan SERVER JShow Sync LOKAL sedang berjalan di jaringan yang sama.'
             : 'Server utama tidak terjangkau. Periksa koneksi internet lalu coba lagi.',
         );
         return;
@@ -112,7 +112,7 @@ export function DesktopServerSettings({
       toast.success(
         nextOrigin
           ? 'Aplikasi sekarang terhubung ke server lokal. Masuk dengan email/username dan kata sandi akun yang dibuat pemegang server lokal.'
-          : 'Aplikasi sekarang terhubung ke server utama JSHOWMANAGEMENT.',
+          : 'Aplikasi sekarang terhubung ke server utama JShow Sync.',
       );
       if (reloadAfterSwitch) window.location.reload();
     } finally {
@@ -127,8 +127,8 @@ export function DesktopServerSettings({
         Server untuk aplikasi desktop ini
       </div>
       <p className="text-xs leading-relaxed text-muted-foreground">
-        Saat ini: <b className="text-foreground">{currentOrigin ?? 'Server utama JSHOWMANAGEMENT'}</b>
-        {currentOrigin ? ` (${currentOrigin})` : ''}. Isi alamat SERVER JSHOWMANAGEMENT LOKAL di jaringan yang
+        Saat ini: <b className="text-foreground">{currentOrigin ?? 'Server utama JShow Sync'}</b>
+        {currentOrigin ? ` (${currentOrigin})` : ''}. Isi alamat SERVER JShow Sync LOKAL di jaringan yang
         sama — contoh <span className="font-mono text-foreground">http://192.168.1.20:4310</span> — lalu masuk
         dengan email/username &amp; kata sandi akun yang dibuat pemegang server lokal.
       </p>

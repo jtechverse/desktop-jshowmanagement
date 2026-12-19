@@ -76,7 +76,7 @@ export function SocialProofToast() {
     const socket = getSocket();
     const onStarted = (payload: { name?: string; planName?: string }) => {
       if (!payload?.name) return;
-      show({ name: payload.name, planName: payload.planName ?? 'JSHOWMANAGEMENT', when: 'baru saja', real: true });
+      show({ name: payload.name, planName: payload.planName ?? 'JShow Sync', when: 'baru saja', real: true });
     };
     socket.on('billing:subscription-started', onStarted);
     socket.connect();

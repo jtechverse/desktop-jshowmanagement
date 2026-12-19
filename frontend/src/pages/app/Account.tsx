@@ -207,7 +207,7 @@ export function AccountPage() {
             <CardContent className="space-y-3 text-sm text-muted-foreground">
               <p>
                 {desktopApp
-                  ? `Kamu membuka aplikasi desktop JSHOWMANAGEMENT${appInfo ? ` v${appInfo.version} (${appInfo.platform}, Go ${appInfo.goVersion})` : ''}.`
+                  ? `Kamu membuka aplikasi desktop JShow Sync${appInfo ? ` v${appInfo.version} (${appInfo.platform}, Go ${appInfo.goVersion})` : ''}.`
                   : 'Kamu membuka versi web. Aplikasi desktop (Go + Wails) memakai tampilan yang sama persis.'}
               </p>
               {desktopApp && (

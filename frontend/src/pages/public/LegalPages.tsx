@@ -36,7 +36,7 @@ export function PrivacyPolicyPage() {
   return (
     <LegalShell
       title="Kebijakan Privasi"
-      intro="JSHOWMANAGEMENT menghormati privasi Anda. Kebijakan ini menjelaskan data apa yang kami kumpulkan, bagaimana kami menggunakannya, dan pilihan yang tersedia bagi Anda. Dengan menggunakan layanan ini, Anda menyetujui praktik sebagaimana diuraikan di bawah."
+      intro="JShow Sync menghormati privasi Anda. Kebijakan ini menjelaskan data apa yang kami kumpulkan, bagaimana kami menggunakannya, dan pilihan yang tersedia bagi Anda. Dengan menggunakan layanan ini, Anda menyetujui praktik sebagaimana diuraikan di bawah."
       sections={[
         {
           heading: 'Data yang kami kumpulkan',
@@ -99,12 +99,12 @@ export function TermsOfServicePage() {
   return (
     <LegalShell
       title="Ketentuan Layanan"
-      intro="Ketentuan ini mengatur penggunaan platform JSHOWMANAGEMENT oleh Anda sebagai pengguna. Dengan membuat akun atau menggunakan layanan, Anda menyetujui ketentuan berikut secara keseluruhan."
+      intro="Ketentuan ini mengatur penggunaan platform JShow Sync oleh Anda sebagai pengguna. Dengan membuat akun atau menggunakan layanan, Anda menyetujui ketentuan berikut secara keseluruhan."
       sections={[
         {
           heading: 'Layanan',
           paragraphs: [
-            'JSHOWMANAGEMENT menyediakan perangkat lunak manajemen pertunjukan berbasis web dan aplikasi desktop, termasuk editor rundown, pengendalian showtime, mode prompter, stage monitor, kolaborasi kru, serta integrasi perangkat eksternal seperti Resolume Arena melalui OSC.',
+            'JShow Sync menyediakan perangkat lunak manajemen pertunjukan berbasis web dan aplikasi desktop, termasuk editor rundown, pengendalian showtime, mode prompter, stage monitor, kolaborasi kru, serta integrasi perangkat eksternal seperti Resolume Arena melalui OSC.',
             'Kami dapat menambah, mengubah, atau menghentikan fitur dari waktu ke waktu. Perubahan yang material akan diupayakan untuk diumumkan sebelumnya melalui aplikasi atau halaman ini.',
           ],
         },
@@ -141,7 +141,7 @@ export function TermsOfServicePage() {
           heading: 'Ketersediaan dan batas tanggung jawab',
           paragraphs: [
             'Layanan disediakan sebagaimana adanya. Kami berupaya menjaga ketersediaan yang tinggi, namun tidak menjamin layanan bebas gangguan setiap saat, termasuk gangguan pada jaringan, penyedia pembayaran, atau perangkat pihak ketiga yang Anda operasikan (misalnya Resolume Arena, PowerPoint, atau peramban).',
-            'Sejauh diizinkan hukum, JSHOWMANAGEMENT tidak bertanggung jawab atas kerugian tidak langsung yang timbul dari penggunaan atau ketidakmampuan menggunakan layanan.',
+            'Sejauh diizinkan hukum, JShow Sync tidak bertanggung jawab atas kerugian tidak langsung yang timbul dari penggunaan atau ketidakmampuan menggunakan layanan.',
           ],
         },
         {

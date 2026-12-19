@@ -86,7 +86,7 @@ export function ReportPage() {
     try {
       const XLSX = await import('xlsx');
       const rows: unknown[][] = [
-        ['LAPORAN SHOW — JSHOWMANAGEMENT'],
+        ['LAPORAN SHOW — JShow Sync'],
         [`Rundown: ${report.title}`],
         [`Sesi mulai: ${report.startedAt ? formatDateTime(report.startedAt) : 'Belum ada sesi'}`],
         [`Status: ${report.status}`],
@@ -159,7 +159,7 @@ export function ReportPage() {
         page.drawImage(logo, { x: M, y: y - h, width: w, height: h });
       }
       const tx = logo ? M + 64 : M;
-      page.drawText('JSHOWMANAGEMENT', { x: tx, y: y - 18, size: 19, font: bold, color: ink });
+      page.drawText('JShow Sync', { x: tx, y: y - 18, size: 19, font: bold, color: ink });
       page.drawText(report.title, { x: tx, y: y - 40, size: 13, font: regular, color: gray });
       y -= 92;
       page.drawText('LAPORAN SHOW', { x: M, y, size: 15, font: bold, color: ink });
@@ -216,7 +216,7 @@ export function ReportPage() {
       const totalLine = `TOTAL — Terjadwal: ${humanDuration(report.totals.scheduledSec)} · Aktual: ${report.totals.actualSec === null ? '—' : humanDuration(report.totals.actualSec)} · HOLD: ${humanDuration(report.totals.pauseSec)} · Selisih: ${driftLabel(report.totals.driftSec).text}`;
       page.drawText(totalLine, { x: M, y, size: 10.5, font: bold, color: ink });
       pages.forEach((p, idx) => {
-        p.drawText(`JSHOWMANAGEMENT · Laporan show — Halaman ${idx + 1} dari ${pages.length}`, {
+        p.drawText(`JShow Sync · Laporan show — Halaman ${idx + 1} dari ${pages.length}`, {
           x: M,
           y: 28,
           size: 8.5,

@@ -246,7 +246,7 @@ export function BillingPage() {
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">Langganan</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Instance ini adalah SERVER JSHOWMANAGEMENT LOKAL — tidak ada langganan atau pembayaran di sini.
+            Instance ini adalah SERVER JShow Sync LOKAL — tidak ada langganan atau pembayaran di sini.
           </p>
         </div>
         <Card>

@@ -14,7 +14,7 @@ import (
 
 // Local-server discovery over the LAN (UDP beacons).
 //
-// SERVER JSHOWMANAGEMENT LOKAL broadcasts a small JSON beacon every 2s on
+// SERVER JShow Sync LOKAL broadcasts a small JSON beacon every 2s on
 // UDP 47822 (and answers "DISCOVER" probes immediately). This client keeps
 // a passive cache of fresh beacons AND actively queries with an ephemeral
 // socket — the query path matters when the launcher and this client run on

@@ -6,7 +6,7 @@ export const DEFAULT_API_BASE_URL = import.meta.env.VITE_API_URL ?? '/api';
 export let DEFAULT_SOCKET_URL = import.meta.env.VITE_SOCKET_URL ?? new URL('/api', window.location.origin).origin;
 
 /**
- * Desktop-only custom server endpoint (SERVER JSHOWMANAGEMENT LOKAL).
+ * Desktop-only custom server endpoint (SERVER JShow Sync LOKAL).
  * The regular desktop app points at the production platform baked in at
  * build time; a user may instead point it at a local server instance by
  * host/IP + port (with or without scheme, with or without a trailing

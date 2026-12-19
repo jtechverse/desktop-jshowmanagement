@@ -49,13 +49,13 @@ export function LoginPage() {
   };
 
   return (
-    <AuthShell title="Masuk ke JSHOWMANAGEMENT" subtitle="Kendali rundown dan show live lo dari satu tempat.">
+    <AuthShell title="Masuk ke JShow Sync" subtitle="Kendali rundown dan show live lo dari satu tempat.">
       <div className="mb-5">
         <DesktopServerSettings onApplied={setCustomServerOrigin} />
       </div>
       {customServerOrigin ? (
         <p className="mb-5 rounded-xl border border-border bg-surface/60 px-3.5 py-2.5 text-sm text-muted-foreground" role="status">
-          Mode server lokal: masuk dengan email/username &amp; kata sandi akun yang dibuat pemegang SERVER JSHOWMANAGEMENT LOKAL.
+          Mode server lokal: masuk dengan email/username &amp; kata sandi akun yang dibuat pemegang SERVER JShow Sync LOKAL.
         </p>
       ) : (
         <>
@@ -88,7 +88,7 @@ export function LoginPage() {
       </form>
       {customServerOrigin ? (
         <p className="mt-5 text-center text-sm text-muted-foreground">
-          Belum punya akun lokal? Minta dibuatkan oleh pemegang SERVER JSHOWMANAGEMENT LOKAL.
+          Belum punya akun lokal? Minta dibuatkan oleh pemegang SERVER JShow Sync LOKAL.
         </p>
       ) : (
         <p className="mt-5 text-center text-sm text-muted-foreground">

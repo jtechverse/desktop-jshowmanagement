@@ -39,7 +39,7 @@ import { FieldError, Skeleton, Spinner } from '@/components/ui/feedback';
 import { Input, Label } from '@/components/ui/input';
 import { api, apiErrorMessage } from '@/lib/api';
 import { connectSocket, emitAck } from '@/lib/socket';
-import type { PendingInvite, Rundown } from '@/lib/types';
+import type { PendingInvite, Rundown, SubscriptionMe } from '@/lib/types';
 import { formatDateTime, formatDurationShort, initials } from '@/lib/utils';
 
 export function DashboardPage() {
@@ -55,6 +55,9 @@ export function DashboardPage() {
   const [deleting, setDeleting] = useState(false);
   const [invites, setInvites] = useState<PendingInvite[]>([]);
   const [inviteBusy, setInviteBusy] = useState<string | null>(null);
+  // Plan rundown cap (null = unlimited). Counts every rundown shown
+  // here — owned + joined via invites — mirroring the server rule.
+  const [maxRundowns, setMaxRundowns] = useState<number | null>(null);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const load = useCallback(async () => {
@@ -83,7 +86,13 @@ export function DashboardPage() {
   useEffect(() => {
     void load();
     void loadInvites();
+    api
+      .get<SubscriptionMe>('/billing/subscription/me')
+      .then((r) => setMaxRundowns(r.data.limits.maxRundowns))
+      .catch(() => setMaxRundowns(null));
   }, [load, loadInvites]);
+
+  const atRundownLimit = maxRundowns !== null && rundowns.length >= maxRundowns;
 
   // Realtime: a new invitation for this user arrives via their personal room.
   useEffect(() => {
@@ -205,9 +214,20 @@ export function DashboardPage() {
           <h1 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">Rundown Saya</h1>
           <p className="mt-1 text-sm text-muted-foreground">Susun acara, jalankan show-nya, dan lihat laporannya.</p>
         </div>
-        <Button onClick={() => setCreateOpen(true)}>
-          <Plus /> Rundown baru
-        </Button>
+        <div className="flex flex-col items-end gap-1">
+          <Button
+            onClick={() => setCreateOpen(true)}
+            disabled={atRundownLimit}
+            title={atRundownLimit ? `Batas ${maxRundowns} rundown untuk plan kamu sudah tercapai` : undefined}
+          >
+            <Plus /> Rundown baru
+          </Button>
+          {atRundownLimit && (
+            <p className="text-xs text-muted-foreground">
+              Batas {maxRundowns} rundown (termasuk yang kamu gabung dari undangan) tercapai. Upgrade plan untuk menambah.
+            </p>
+          )}
+        </div>
       </div>
 
       {invites.length > 0 && (
@@ -284,7 +304,7 @@ export function DashboardPage() {
             <p className="mt-1.5 max-w-sm text-sm text-muted-foreground">
               Buat rundown pertama lo: tambah segmen, atur durasi dan cue MC, lalu jalankan show-nya live.
             </p>
-            <Button className="mt-5" onClick={() => setCreateOpen(true)}>
+            <Button className="mt-5" onClick={() => setCreateOpen(true)} disabled={atRundownLimit}>
               <Plus /> Buat rundown pertama
             </Button>
           </CardContent>
@@ -377,7 +397,7 @@ export function DashboardPage() {
           <form onSubmit={submitCreate} className="space-y-4">
             <div className="space-y-2">
               <Label htmlFor="new-title">Judul rundown</Label>
-              <Input id="new-title" autoFocus required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="mis. JSHOWMANAGEMENT Launch Night" />
+              <Input id="new-title" autoFocus required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="mis. JShow Sync Launch Night" />
             </div>
             <FieldError message={createError} />
             <DialogFooter>

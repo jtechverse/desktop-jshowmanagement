@@ -24,7 +24,7 @@ import (
 //
 // All persisted app data (auth session blob, Resolume settings +
 // mappings, presentation session + rendered deck frames) lives in ONE
-// file — data.jshow in the JSHOWMANAGEMENT config dir — instead of
+// file — data.jshow in the JShow Sync config dir — instead of
 // scattered JSON/JPG files. The container is a ZIP archive encrypted
 // with AES-256-GCM; the 32-byte key is random per install and stored
 // DPAPI-wrapped (per-user) in the container header, so the archive is

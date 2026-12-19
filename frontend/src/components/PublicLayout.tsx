@@ -58,7 +58,7 @@ export function PublicLayout() {
     <div className="min-h-screen bg-background" style={themeStyle}>
       <header className="sticky top-0 z-40 border-b border-border bg-background/85 backdrop-blur">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
-          <Link to="/" aria-label="JSHOWMANAGEMENT — Beranda">
+          <Link to="/" aria-label="JShow Sync — Beranda">
             <Brand />
           </Link>
           <nav className="flex items-center gap-1 sm:gap-2" aria-label="Navigasi publik">
@@ -121,7 +121,7 @@ export function PublicLayout() {
         </div>
         <div className="border-t border-border">
           <p className="mx-auto max-w-6xl px-4 py-4 text-center text-xs sm:px-6">
-            © {new Date().getFullYear()} JSHOWMANAGEMENT. Seluruh hak cipta dilindungi.
+            © {new Date().getFullYear()} JShow Sync. Seluruh hak cipta dilindungi.
           </p>
         </div>
       </footer>

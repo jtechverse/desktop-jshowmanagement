@@ -66,7 +66,7 @@ export function ContactPage() {
                 <CheckCircle2 className="h-12 w-12 text-success" />
                 <p className="font-display text-lg font-bold">Pesan Anda telah terkirim</p>
                 <p className="max-w-sm text-sm text-muted-foreground">
-                  Terima kasih telah menghubungi JSHOWMANAGEMENT. Kami akan membalas ke alamat email yang Anda cantumkan.
+                  Terima kasih telah menghubungi JShow Sync. Kami akan membalas ke alamat email yang Anda cantumkan.
                 </p>
                 <Button
                   variant="outline"

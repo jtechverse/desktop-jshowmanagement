@@ -49,7 +49,7 @@ export function AuthShell({
             </li>
           </ul>
         </div>
-        <p className="relative text-xs text-muted-foreground">JSHOWMANAGEMENT · Dibuat untuk tim produksi acara</p>
+        <p className="relative text-xs text-muted-foreground">JShow Sync · Dibuat untuk tim produksi acara</p>
       </aside>
 
       <main className="flex items-center justify-center px-4 py-10 sm:px-8">
